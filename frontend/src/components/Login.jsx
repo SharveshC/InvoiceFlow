@@ -27,6 +27,11 @@ function Login({ onLoginSuccess, onSwitchToSignup }) {
     }
   };
 
+  const handleTryDemo = () => {
+    setEmail('demo@invoiceflow.com');
+    setPassword('demo123');
+  };
+
   return (
     <div className="auth-card">
       {error && (
@@ -68,6 +73,21 @@ function Login({ onLoginSuccess, onSwitchToSignup }) {
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
       </form>
+
+      <div className="demo-section">
+        <p className="demo-label">Want to try without signing up?</p>
+        <button
+          type="button"
+          className="btn-secondary btn-full"
+          onClick={handleTryDemo}
+          disabled={loading}
+        >
+          Try Demo Account
+        </button>
+        <p className="demo-credentials">
+          Demo: demo@invoiceflow.com / demo123
+        </p>
+      </div>
 
       <div className="auth-footer">
         <span>Don't have an account? </span>
