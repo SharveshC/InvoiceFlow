@@ -105,8 +105,10 @@ if database_url and not IS_TESTING:
                 default=database_url,
                 conn_max_age=600,
                 ssl_require=True,
+                conn_health_checks=True,
             )
         }
+        DATABASES["default"]["OPTIONS"] = {"connect_timeout": 10}
     except ImportError:
         from urllib.parse import urlparse, unquote, parse_qs
         parsed = urlparse(database_url)
@@ -124,6 +126,7 @@ if database_url and not IS_TESTING:
                 "CONN_MAX_AGE": 600,
                 "OPTIONS": {
                     "sslmode": ssl_mode,
+                    "connect_timeout": 10,
                 },
             }
         }
@@ -136,6 +139,9 @@ else:
             "PASSWORD": os.getenv("DB_PASSWORD"),
             "HOST": os.getenv("DB_HOST"),
             "PORT": os.getenv("DB_PORT"),
+            "OPTIONS": {
+                "connect_timeout": 10,
+            },
         }
     }
 
