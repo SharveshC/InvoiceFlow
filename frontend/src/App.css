@@ -1792,13 +1792,54 @@
 }
 
 /* ==========================================================================
+   Password Visibility Toggle
+   ========================================================================== */
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap input {
+  width: 100%;
+  padding-right: 40px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.password-toggle-btn:hover {
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
    v2.0 Bank Reconciliation Workbench
    ========================================================================== */
 
+.recon-header {
+  margin-bottom: 16px;
+}
+
 .recon-header-actions {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
+  margin-top: 16px;
+  margin-bottom: 16px;
 }
 
 .recon-poll-banner {

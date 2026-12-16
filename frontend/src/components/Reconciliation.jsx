@@ -265,7 +265,7 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
   return (
     <div className="module-container">
       {/* Header Bar */}
-      <div className="module-header">
+      <div className="recon-header">
         <div>
           <h2 className="module-title">Bank Reconciliation</h2>
           <p className="module-subtitle">
