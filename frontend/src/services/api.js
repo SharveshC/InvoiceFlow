@@ -27,8 +27,9 @@ export function setOnAuthFailure(handler) {
 
 export async function apiRequest(endpoint, options = {}) {
   const url = endpoint.startsWith('http') ? endpoint : endpoint;
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {}),
   };
 
@@ -271,4 +272,61 @@ export async function downloadFinancialReportPdf() {
   a.click();
   a.remove();
   window.URL.revokeObjectURL(url);
+}
+
+// ============================================================================
+// v2.0 Bank Reconciliation Engine APIs
+// ============================================================================
+
+export async function ingestBankCsv(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return apiRequest('/api/v2/ingest/', {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function ingestSampleStatement() {
+  return apiRequest('/api/v2/ingest/sample/', {
+    method: 'POST',
+  });
+}
+
+export async function getIngestionJobStatus(jobId) {
+  return apiRequest(`/api/v2/ingest/${jobId}/`);
+}
+
+export async function getReconciliationTransactions(status = 'ALL', page = 1) {
+  const params = new URLSearchParams();
+  if (status && status !== 'ALL') params.append('status', status);
+  if (page && page > 1) params.append('page', String(page));
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest(`/api/v2/transactions/${query}`);
+}
+
+export async function approveReconciliationMatch(matchId) {
+  return apiRequest(`/api/v2/matches/${matchId}/approve/`, {
+    method: 'POST',
+  });
+}
+
+export async function rejectReconciliationMatch(matchId) {
+  return apiRequest(`/api/v2/matches/${matchId}/reject/`, {
+    method: 'POST',
+  });
+}
+
+export async function manualMatchTransaction(txId, invoiceId, tdsDeducted = '0.00') {
+  return apiRequest(`/api/v2/transactions/${txId}/manual-match/`, {
+    method: 'POST',
+    body: JSON.stringify({
+      invoice_id: invoiceId,
+      tds_deducted: tdsDeducted,
+    }),
+  });
+}
+
+export async function getReconciliationAuditLogs() {
+  return apiRequest('/api/v2/audit-logs/');
 }

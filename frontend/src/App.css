@@ -1790,3 +1790,398 @@
     padding: 12px 16px;
   }
 }
+
+/* ==========================================================================
+   v2.0 Bank Reconciliation Workbench
+   ========================================================================== */
+
+.recon-header-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.recon-poll-banner {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--text-primary);
+  border-color: var(--border-focus);
+}
+
+.recon-filter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.recon-filter-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.recon-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.recon-filter-btn.active {
+  background-color: var(--bg-surface-elevated);
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+}
+
+.recon-filter-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.recon-pagination {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.recon-page-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.recon-workbench {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.recon-list-pane {
+  padding: 0;
+  overflow: hidden;
+}
+
+.recon-pane-header {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-muted);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recon-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 620px;
+  overflow-y: auto;
+}
+
+.recon-row {
+  text-align: left;
+  width: 100%;
+  padding: 14px 16px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.recon-row:hover {
+  background-color: var(--bg-surface-elevated);
+}
+
+.recon-row.selected {
+  background-color: var(--bg-surface-elevated);
+  border-left: 3px solid var(--text-primary);
+}
+
+.recon-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.recon-row-date {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.recon-amount {
+  font-size: 14px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+
+.recon-amount.credit {
+  color: #4ade80;
+}
+
+.recon-amount.debit {
+  color: #f87171;
+}
+
+.recon-row-narration {
+  font-size: 13px;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+
+.recon-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.recon-status-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  border: 1px solid var(--border-muted);
+  color: var(--text-secondary);
+  background-color: var(--bg-base);
+}
+
+.recon-status-pill.status-reconciled,
+.recon-status-pill.status-approved {
+  color: #4ade80;
+  border-color: #166534;
+}
+
+.recon-status-pill.status-suggested {
+  color: #facc15;
+  border-color: #854d0e;
+}
+
+.recon-status-pill.status-unmatched,
+.recon-status-pill.status-rejected {
+  color: #f87171;
+  border-color: #7f1d1d;
+}
+
+.recon-utr-tag {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.recon-detail-pane {
+  padding: 20px;
+}
+
+.recon-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 16px;
+}
+
+.recon-detail-amount {
+  margin: 8px 0 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.recon-detail-date {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 12px;
+  color: var(--text-secondary);
+  gap: 4px;
+}
+
+.recon-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.recon-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recon-meta-value {
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.recon-meta-mono {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.recon-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 16px;
+}
+
+.recon-section-title {
+  margin: 0 0 12px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recon-muted-note {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.recon-match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recon-match-card {
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+.recon-match-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.recon-match-type {
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.recon-match-invoice {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 2px;
+}
+
+.recon-confidence-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-muted);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.recon-match-breakdown {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.recon-match-breakdown > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recon-match-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.recon-match-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.recon-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recon-audit-section {
+  margin-top: 20px;
+  padding: 16px 20px;
+}
+
+.recon-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recon-audit-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.recon-audit-action {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.recon-audit-meta {
+  color: var(--text-secondary);
+}
+
+.recon-audit-time {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+  .recon-workbench {
+    grid-template-columns: 1fr;
+  }
+  .recon-match-breakdown {
+    grid-template-columns: 1fr;
+  }
+}

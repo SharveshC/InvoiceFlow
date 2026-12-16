@@ -5,6 +5,7 @@ import Products from './Products';
 import Invoices from './Invoices';
 import Payments from './Payments';
 import Reports from './Reports';
+import Reconciliation from './Reconciliation';
 
 function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onLogout }) {
   const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'clients' | 'products' | 'invoices' | 'payments' | 'reports'
@@ -164,6 +165,13 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         >
           Reports & Analytics
         </button>
+        <button
+          type="button"
+          className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
+          onClick={() => setActiveTab('reconciliation')}
+        >
+          Reconciliation
+        </button>
       </nav>
 
       {/* Status Alerts */}
@@ -217,6 +225,11 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           />
         ) : activeTab === 'reports' ? (
           <Reports
+            currentCompany={currentCompany}
+            onNavigateToCreateCompany={handleNavigateToCreateCompany}
+          />
+        ) : activeTab === 'reconciliation' ? (
+          <Reconciliation
             currentCompany={currentCompany}
             onNavigateToCreateCompany={handleNavigateToCreateCompany}
           />

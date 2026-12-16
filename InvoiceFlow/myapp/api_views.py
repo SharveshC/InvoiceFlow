@@ -1,26 +1,50 @@
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+import uuid
+from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import ProtectedError, Q, Sum
+from django.db.models import Prefetch, ProtectedError, Q, Sum
 from django.middleware.csrf import get_token
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Company, Membership, Customer, Product, Invoice, InvoiceItem, Payment
+from .models import (
+    AuditLog,
+    BankTransaction,
+    Company,
+    Customer,
+    IngestionJob,
+    Invoice,
+    InvoiceItem,
+    Membership,
+    Payment,
+    Product,
+    ReconciliationMatch,
+)
+from .parsers import MAX_CSV_SIZE_BYTES
+from .reconciler import _get_open_invoices_with_balance
 from .serializers import (
-    UserSerializer,
+    AuditLogSerializer,
+    BankTransactionSerializer,
     CompanySerializer,
     CustomerSerializer,
-    ProductSerializer,
-    InvoiceSerializer,
+    IngestionJobSerializer,
     InvoiceItemSerializer,
+    InvoiceSerializer,
     PaymentSerializer,
+    ProductSerializer,
+    UserSerializer,
 )
+from .tasks import process_ingestion_job
 from .views import get_user_company_context
 
 
@@ -1097,6 +1121,63 @@ def api_invoice_cancel(request, invoice_id):
     )
 
 
+def _record_invoice_payment_atomic(
+    invoice_id,
+    company,
+    amount,
+    payment_method,
+    payment_date_value,
+    notes="",
+):
+    """
+    Locks the target Invoice row with select_for_update() inside an active atomic block,
+    validates remaining balance, records a Payment, and updates invoice.status.
+    Raises ValueError on validation/overpayment errors.
+    """
+    invoice = (
+        Invoice.objects.select_for_update()
+        .filter(id=invoice_id, company=company)
+        .first()
+    )
+    if invoice is None:
+        raise ValueError("Invalid invoice selected.")
+
+    if invoice.status == "CANCELLED":
+        raise ValueError("Payment cannot be recorded for a cancelled invoice.")
+
+    paid_amount = invoice.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    remaining_amount = invoice.total - paid_amount
+
+    if remaining_amount <= Decimal("0.00"):
+        raise ValueError("This invoice has already been fully paid.")
+
+    if amount > remaining_amount:
+        raise ValueError(
+            f"Payment cannot exceed the remaining balance of ₹{remaining_amount}."
+        )
+
+    payment = Payment.objects.create(
+        invoice=invoice,
+        amount=amount,
+        payment_method=payment_method,
+        payment_date=payment_date_value,
+        notes=notes or None,
+    )
+
+    new_paid_amount = paid_amount + amount
+    new_remaining_amount = max(invoice.total - new_paid_amount, Decimal("0.00"))
+
+    if new_paid_amount >= invoice.total:
+        invoice.status = "PAID"
+    elif invoice.due_date < date.today():
+        invoice.status = "OVERDUE"
+    else:
+        invoice.status = "SENT"
+    invoice.save(update_fields=["status"])
+
+    return payment, new_paid_amount, new_remaining_amount, invoice.status
+
+
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def api_payments_list_create(request):
@@ -1213,56 +1294,28 @@ def api_payments_list_create(request):
             )
 
         with transaction.atomic():
-            invoice = (
-                Invoice.objects.select_for_update()
-                .filter(id=invoice_id, company=current_company)
-                .first()
-            )
-            if invoice is None:
+            try:
+                payment, new_paid_amount, new_remaining_amount, invoice_status = (
+                    _record_invoice_payment_atomic(
+                        invoice_id=invoice_id,
+                        company=current_company,
+                        amount=amount,
+                        payment_method=payment_method,
+                        payment_date_value=payment_date_value,
+                        notes=notes,
+                    )
+                )
+            except ValueError as exc:
                 return Response(
-                    {"error": "Invalid invoice selected."},
+                    {"error": str(exc)},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-
-            paid_amount = invoice.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-            remaining_amount = invoice.total - paid_amount
-
-            if remaining_amount <= Decimal("0.00"):
-                return Response(
-                    {"error": "This invoice has already been fully paid."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if amount > remaining_amount:
-                return Response(
-                    {"error": f"Payment cannot exceed the remaining balance of ₹{remaining_amount}."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            payment = Payment.objects.create(
-                invoice=invoice,
-                amount=amount,
-                payment_method=payment_method,
-                payment_date=payment_date_value,
-                notes=notes or None,
-            )
-
-            new_paid_amount = paid_amount + amount
-            new_remaining_amount = max(invoice.total - new_paid_amount, Decimal("0.00"))
-
-            if new_paid_amount >= invoice.total:
-                invoice.status = "PAID"
-            elif invoice.due_date < date.today():
-                invoice.status = "OVERDUE"
-            else:
-                invoice.status = "SENT"
-            invoice.save(update_fields=["status"])
 
         return Response(
             {
                 "message": "Payment recorded successfully",
                 "payment": PaymentSerializer(payment).data,
-                "invoice_status": invoice.status,
+                "invoice_status": invoice_status,
                 "paid_amount": str(new_paid_amount),
                 "remaining_amount": str(new_remaining_amount),
             },
@@ -1555,5 +1608,638 @@ def api_reports_summary(request):
                 "end_date": end_date.isoformat() if end_date else None,
             },
         },
+        status=status.HTTP_200_OK,
+    )
+
+
+# ==============================================================================
+# V2.0 ASYNCHRONOUS BANK RECONCILIATION ENGINE ENDPOINTS
+# ==============================================================================
+
+
+def _save_private_csv(company_id, original_name, raw_bytes):
+    safe_name = Path(original_name).name or "statement.csv"
+    upload_dir = Path(settings.PRIVATE_UPLOAD_ROOT) / f"company_{company_id}"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
+    with open(dest_path, "wb") as f:
+        f.write(raw_bytes)
+    return safe_name, str(dest_path)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser])
+def api_v2_ingest(request):
+    """
+    Validate and store an uploaded bank statement CSV privately,
+    create an IngestionJob(PENDING), enqueue Celery task, and return 202 Accepted.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    uploaded_file = request.FILES.get("file")
+    if uploaded_file is None:
+        return Response(
+            {"error": "Please select a CSV file to upload."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    file_name = (uploaded_file.name or "").strip()
+    if not file_name.lower().endswith(".csv"):
+        return Response(
+            {"error": "Only .csv bank statement files are supported."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if uploaded_file.size == 0:
+        return Response(
+            {"error": "Uploaded CSV file is empty."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if uploaded_file.size > MAX_CSV_SIZE_BYTES:
+        return Response(
+            {"error": "CSV file size must not exceed 5 MB."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    raw_bytes = uploaded_file.read()
+    safe_name, dest_path = _save_private_csv(current_company.id, file_name, raw_bytes)
+
+    job = IngestionJob.objects.create(
+        company=current_company,
+        file_name=safe_name,
+        file_path=dest_path,
+        status="PENDING",
+    )
+    process_ingestion_job.delay(job.id, actor_id=request.user.id)
+
+    return Response(
+        {
+            "job_id": job.id,
+            "status": job.status,
+            "file_name": job.file_name,
+        },
+        status=status.HTTP_202_ACCEPTED,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_v2_ingest_sample(request):
+    """
+    1-Click Sample Dataset for the active company:
+    Ensures sample unpaid invoices exist and runs a realistic 20-row Indian bank CSV
+    through the real ingestion + 3-tier matching pipeline.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    today = date.today()
+    sample_customers = [
+        ("Apex Cloud Technologies", "ap@apexcloud.in", "9820100001", "Bengaluru, KA"),
+        ("Meridian Manufacturing Ltd", "accounts@meridianmfg.in", "9820100002", "Pune, MH"),
+        ("Veritas Digital Media", "finance@veritasmedia.in", "9820100003", "Mumbai, MH"),
+        ("Kaveri Logistics Pvt Ltd", "billing@kaverilogistics.in", "9820100004", "Chennai, TN"),
+    ]
+    cust_objs = {}
+    for cname, cemail, cphone, caddr in sample_customers:
+        cust, _ = Customer.objects.get_or_create(
+            company=current_company,
+            name=cname,
+            defaults={"email": cemail, "phone": cphone, "address": caddr},
+        )
+        cust_objs[cname] = cust
+
+    sample_invoices_spec = [
+        ("INV-SMP-101", "Apex Cloud Technologies", Decimal("25000.00")),
+        ("INV-SMP-102", "Meridian Manufacturing Ltd", Decimal("10000.00")),  # 2% TDS -> 9800
+        ("INV-SMP-103", "Veritas Digital Media", Decimal("30000.00")),       # 10% TDS -> 27000
+        ("INV-SMP-104", "Kaveri Logistics Pvt Ltd", Decimal("4200.00")),     # Split A
+        ("INV-SMP-105", "Kaveri Logistics Pvt Ltd", Decimal("5800.00")),     # Split B (10000)
+        ("INV-SMP-106", "Apex Cloud Technologies", Decimal("14500.00")),     # Fuzzy match
+    ]
+
+    for inv_num, cname, total_amt in sample_invoices_spec:
+        Invoice.objects.get_or_create(
+            company=current_company,
+            invoice_number=inv_num,
+            defaults={
+                "customer": cust_objs[cname],
+                "issue_date": today - timedelta(days=12),
+                "due_date": today + timedelta(days=18),
+                "status": "SENT",
+                "subtotal": total_amt,
+                "tax_amount": Decimal("0.00"),
+                "discount_amount": Decimal("0.00"),
+                "total": total_amt,
+                "notes": "Sample invoice for reconciliation workbench",
+            },
+        )
+
+    csv_rows = [
+        "Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance",
+        f"{(today - timedelta(days=5)).strftime('%d/%m/%Y')},NEFT-HDFCN8800112233-APEX CLOUD INV-SMP-101,HDFCN8800112233,{today.strftime('%d/%m/%Y')},,25000.00,125000.00",
+        f"{(today - timedelta(days=4)).strftime('%d/%m/%Y')},IMPS-ICIC7700112244-MERIDIAN MFG INV-SMP-102 TDS 194C,ICIC7700112244,{today.strftime('%d/%m/%Y')},,9800.00,134800.00",
+        f"{(today - timedelta(days=4)).strftime('%d/%m/%Y')},RTGS-SBIN6600112255-VERITAS MEDIA INV-SMP-103 PROF FEES,SBIN6600112255,{today.strftime('%d/%m/%Y')},,27000.00,161800.00",
+        f"{(today - timedelta(days=3)).strftime('%d/%m/%Y')},NEFT-AXIS5500112266-KAVERI LOGISTICS LUMP SUM,AXIS5500112266,{today.strftime('%d/%m/%Y')},,10000.00,171800.00",
+        f"{(today - timedelta(days=3)).strftime('%d/%m/%Y')},UPI-APEX CLD TECH-SETTLEMENT,UPI9900112277,{today.strftime('%d/%m/%Y')},,14500.00,186300.00",
+        f"{(today - timedelta(days=5)).strftime('%d/%m/%Y')},NEFT-HDFCN8800112233-APEX CLOUD INV-SMP-101,HDFCN8800112233,{today.strftime('%d/%m/%Y')},,25000.00,125000.00",
+        f"{(today - timedelta(days=4)).strftime('%d/%m/%Y')},IMPS-ICIC7700112244-MERIDIAN MFG INV-SMP-102 TDS 194C,ICIC7700112244,{today.strftime('%d/%m/%Y')},,9800.00,134800.00",
+        f"{(today - timedelta(days=2)).strftime('%d/%m/%Y')},IMPS-AWS INDIA CLOUD HOSTING,AWS00112233,{today.strftime('%d/%m/%Y')},3200.00,,183100.00",
+        f"{(today - timedelta(days=2)).strftime('%d/%m/%Y')},NEFT-UNKNOWN SENDER REF 9911,UNKN99110022,{today.strftime('%d/%m/%Y')},,6400.00,189500.00",
+        f"{(today - timedelta(days=1)).strftime('%d/%m/%Y')},UPI-OFFICE INTERNET FIBER,JIO99887711,{today.strftime('%d/%m/%Y')},1499.00,,188001.00",
+        f"{(today - timedelta(days=1)).strftime('%d/%m/%Y')},NEFT-INTEREST CREDIT Q3,INT0001122,{today.strftime('%d/%m/%Y')},,412.50,188413.50",
+        f"{(today - timedelta(days=1)).strftime('%d/%m/%Y')},IMPS-COURIER CHARGES,BLUDART1122,{today.strftime('%d/%m/%Y')},650.00,,187763.50",
+        f"{(today - timedelta(days=1)).strftime('%d/%m/%Y')},UPI-MISC CLIENT ADVANCE,UPI44556677,{today.strftime('%d/%m/%Y')},,3500.00,191263.50",
+        f"{today.strftime('%d/%m/%Y')},NEFT-SALARY PAYROLL NOV,SAL11223344,{today.strftime('%d/%m/%Y')},45000.00,,146263.50",
+        f"{today.strftime('%d/%m/%Y')},UPI-SOFTWARE SUBSCRIPTION,SAAS998877,{today.strftime('%d/%m/%Y')},2100.00,,144163.50",
+        f"{today.strftime('%d/%m/%Y')},RTGS-SECURITY DEPOSIT REFUND,DEP55443322,{today.strftime('%d/%m/%Y')},,12000.00,156163.50",
+        f"{today.strftime('%d/%m/%Y')},IMPS-TRAVEL REIMBURSEMENT,TRV887766,{today.strftime('%d/%m/%Y')},1850.00,,154313.50",
+        f"{today.strftime('%d/%m/%Y')},NEFT-CONSULTANCY RETAINER,CON112299,{today.strftime('%d/%m/%Y')},,8750.00,163063.50",
+        f"{today.strftime('%d/%m/%Y')},UPI-BANK CHARGES SMS ALERT,BNK000111,{today.strftime('%d/%m/%Y')},118.00,,162945.50",
+        f"{today.strftime('%d/%m/%Y')},NEFT-GST REFUND CREDIT,GST77665544,{today.strftime('%d/%m/%Y')},,5250.00,168195.50",
+    ]
+    raw_bytes = ("\n".join(csv_rows) + "\n").encode("utf-8")
+    safe_name, dest_path = _save_private_csv(
+        current_company.id, "sample_indian_bank_statement.csv", raw_bytes
+    )
+
+    job = IngestionJob.objects.create(
+        company=current_company,
+        file_name=safe_name,
+        file_path=dest_path,
+        status="PENDING",
+    )
+    process_ingestion_job.delay(job.id, actor_id=request.user.id)
+
+    return Response(
+        {
+            "job_id": job.id,
+            "status": job.status,
+            "file_name": job.file_name,
+        },
+        status=status.HTTP_202_ACCEPTED,
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_v2_ingest_status(request, job_id):
+    """
+    Poll real-time status and counters for an IngestionJob scoped to current_company.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    job = IngestionJob.objects.filter(id=job_id, company=current_company).first()
+    if job is None:
+        return Response(
+            {"error": "Ingestion job not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    return Response(IngestionJobSerializer(job).data, status=status.HTTP_200_OK)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_v2_transactions_list(request):
+    """
+    Paginated, filterable list of BankTransactions for current_company,
+    prefetched with ReconciliationMatch and Invoice details to prevent N+1 queries.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    status_filter = (request.GET.get("status") or "ALL").strip().upper()
+    base_qs = BankTransaction.objects.filter(company=current_company)
+
+    counts = {
+        "all": base_qs.count(),
+        "suggested": base_qs.filter(status="SUGGESTED").count(),
+        "unmatched": base_qs.filter(status="UNMATCHED").count(),
+        "reconciled": base_qs.filter(status="RECONCILED").count(),
+    }
+
+    qs = (
+        base_qs.select_related("ingestion_job")
+        .prefetch_related(
+            Prefetch(
+                "matches",
+                queryset=ReconciliationMatch.objects.select_related(
+                    "invoice", "invoice__customer", "approved_by"
+                ).order_by("-confidence_score", "-created_at"),
+            )
+        )
+        .order_by("-transaction_date", "-id")
+    )
+
+    if status_filter in ("UNMATCHED", "SUGGESTED", "RECONCILED", "IGNORED"):
+        qs = qs.filter(status=status_filter)
+
+    try:
+        page_num = max(1, int(request.GET.get("page", 1)))
+    except (ValueError, TypeError):
+        page_num = 1
+
+    paginator = Paginator(qs, 25)
+    page_obj = paginator.get_page(page_num)
+
+    open_invoices = [
+        {
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "customer_name": inv.customer.name,
+            "total": str(inv.total),
+            "remaining_amount": str(inv._balance_due),
+            "status": inv.status,
+        }
+        for inv in _get_open_invoices_with_balance(current_company)
+    ]
+
+    return Response(
+        {
+            "transactions": BankTransactionSerializer(page_obj.object_list, many=True).data,
+            "counts": counts,
+            "open_invoices": open_invoices,
+            "pagination": {
+                "page": page_obj.number,
+                "total_pages": paginator.num_pages,
+                "total_count": paginator.count,
+            },
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_v2_approve_match(request, match_id):
+    """
+    Atomically approve a SUGGESTED ReconciliationMatch using select_for_update()
+    so concurrent approvals cannot overpay an invoice.
+    Records Payment(s) for bank_tx.amount + tds_deducted so the invoice flips to PAID.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        match = (
+            ReconciliationMatch.objects.select_for_update()
+            .select_related("bank_transaction", "invoice")
+            .filter(id=match_id, company=current_company)
+            .first()
+        )
+        if match is None:
+            return Response(
+                {"error": "Reconciliation match not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        tx = (
+            BankTransaction.objects.select_for_update()
+            .filter(id=match.bank_transaction_id, company=current_company)
+            .first()
+        )
+
+        if match.status != "SUGGESTED":
+            return Response(
+                {"error": f"Match is already {match.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if tx.status == "RECONCILED":
+            return Response(
+                {"error": "This bank transaction has already been reconciled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        utr_label = tx.utr_number or "N/A"
+        recorded_payments = []
+
+        try:
+            if match.match_type == "SPLIT_PAYMENT" and match.split_invoice_ids:
+                locked_invoices = list(
+                    Invoice.objects.select_for_update()
+                    .filter(id__in=match.split_invoice_ids, company=current_company)
+                    .order_by("id")
+                )
+                if len(locked_invoices) != len(match.split_invoice_ids):
+                    return Response(
+                        {"error": "One or more split invoices could not be found."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                total_split_remaining = Decimal("0.00")
+                inv_remaining_map = {}
+                for inv in locked_invoices:
+                    paid = inv.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+                    rem = (inv.total - paid).quantize(Decimal("0.01"))
+                    inv_remaining_map[inv.id] = rem
+                    total_split_remaining += rem
+
+                if total_split_remaining != tx.amount:
+                    return Response(
+                        {"error": "Split invoice balances no longer match transaction amount."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                for inv in locked_invoices:
+                    rem = inv_remaining_map[inv.id]
+                    if rem > Decimal("0.00"):
+                        p, _, _, _ = _record_invoice_payment_atomic(
+                            invoice_id=inv.id,
+                            company=current_company,
+                            amount=rem,
+                            payment_method="BANK",
+                            payment_date_value=tx.transaction_date,
+                            notes=f"Reconciled via Bank UTR {utr_label} (Split Payment)",
+                        )
+                        recorded_payments.append(p.id)
+            else:
+                settlement_amount = (tx.amount + match.tds_deducted).quantize(Decimal("0.01"))
+                if match.tds_deducted > Decimal("0.00"):
+                    notes = (
+                        f"Reconciled via Bank UTR {utr_label} | "
+                        f"Cash: ₹{tx.amount} | TDS ({match.match_type}): ₹{match.tds_deducted}"
+                    )
+                else:
+                    notes = f"Reconciled via Bank UTR {utr_label} | Cash: ₹{tx.amount}"
+
+                p, _, _, _ = _record_invoice_payment_atomic(
+                    invoice_id=match.invoice_id,
+                    company=current_company,
+                    amount=settlement_amount,
+                    payment_method="BANK",
+                    payment_date_value=tx.transaction_date,
+                    notes=notes,
+                )
+                recorded_payments.append(p.id)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        match.status = "APPROVED"
+        match.approved_by = request.user
+        match.approved_at = timezone.now()
+        match.save(update_fields=["status", "approved_by", "approved_at"])
+
+        ReconciliationMatch.objects.filter(
+            company=current_company, bank_transaction=tx, status="SUGGESTED"
+        ).exclude(id=match.id).update(status="REJECTED")
+
+        tx.status = "RECONCILED"
+        tx.save(update_fields=["status"])
+
+        AuditLog.objects.create(
+            company=current_company,
+            actor=request.user,
+            action="MATCH_APPROVED",
+            target_type="ReconciliationMatch",
+            target_id=match.id,
+            metadata={
+                "bank_transaction_id": tx.id,
+                "invoice_id": match.invoice_id,
+                "split_invoice_ids": match.split_invoice_ids,
+                "match_type": match.match_type,
+                "cash_amount": str(tx.amount),
+                "tds_deducted": str(match.tds_deducted),
+                "payment_ids": recorded_payments,
+            },
+        )
+
+    return Response(
+        {"message": "Match approved and payment recorded.", "match_id": match.id},
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_v2_reject_match(request, match_id):
+    """
+    Reject a SUGGESTED match scoped to current_company and log to AuditLog.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        match = (
+            ReconciliationMatch.objects.select_for_update()
+            .filter(id=match_id, company=current_company)
+            .first()
+        )
+        if match is None:
+            return Response(
+                {"error": "Reconciliation match not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if match.status != "SUGGESTED":
+            return Response(
+                {"error": f"Match is already {match.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        match.status = "REJECTED"
+        match.save(update_fields=["status"])
+
+        tx = (
+            BankTransaction.objects.select_for_update()
+            .filter(id=match.bank_transaction_id, company=current_company)
+            .first()
+        )
+        has_remaining = ReconciliationMatch.objects.filter(
+            company=current_company, bank_transaction=tx, status="SUGGESTED"
+        ).exists()
+        if tx.status != "RECONCILED" and not has_remaining:
+            tx.status = "UNMATCHED"
+            tx.save(update_fields=["status"])
+
+        AuditLog.objects.create(
+            company=current_company,
+            actor=request.user,
+            action="MATCH_REJECTED",
+            target_type="ReconciliationMatch",
+            target_id=match.id,
+            metadata={
+                "bank_transaction_id": tx.id,
+                "invoice_id": match.invoice_id,
+                "match_type": match.match_type,
+            },
+        )
+
+    return Response({"message": "Match rejected."}, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def api_v2_manual_match(request, tx_id):
+    """
+    Manually link an unmatched CREDIT BankTransaction to an open Invoice
+    belonging to current_company (with optional tds_deducted) and approve atomically.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    invoice_id = request.data.get("invoice_id")
+    if not invoice_id:
+        return Response(
+            {"error": "Please select an invoice."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        tds_deducted = Decimal(str(request.data.get("tds_deducted", "0.00")).strip() or "0.00")
+    except (InvalidOperation, TypeError, ValueError):
+        return Response(
+            {"error": "Enter a valid TDS amount."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if tds_deducted < Decimal("0.00"):
+        return Response(
+            {"error": "TDS amount cannot be negative."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        tx = (
+            BankTransaction.objects.select_for_update()
+            .filter(id=tx_id, company=current_company)
+            .first()
+        )
+        if tx is None:
+            return Response(
+                {"error": "Bank transaction not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if tx.transaction_type != "CREDIT":
+            return Response(
+                {"error": "Only CREDIT transactions can be matched to customer invoices."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if tx.status == "RECONCILED":
+            return Response(
+                {"error": "This bank transaction has already been reconciled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        settlement_amount = (tx.amount + tds_deducted).quantize(Decimal("0.01"))
+        utr_label = tx.utr_number or "N/A"
+        if tds_deducted > Decimal("0.00"):
+            notes = (
+                f"Manual Reconciliation via Bank UTR {utr_label} | "
+                f"Cash: ₹{tx.amount} | TDS: ₹{tds_deducted}"
+            )
+        else:
+            notes = f"Manual Reconciliation via Bank UTR {utr_label} | Cash: ₹{tx.amount}"
+
+        try:
+            payment, _, _, _ = _record_invoice_payment_atomic(
+                invoice_id=invoice_id,
+                company=current_company,
+                amount=settlement_amount,
+                payment_method="BANK",
+                payment_date_value=tx.transaction_date,
+                notes=notes,
+            )
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        match = ReconciliationMatch.objects.create(
+            company=current_company,
+            bank_transaction=tx,
+            invoice=payment.invoice,
+            match_type="MANUAL",
+            confidence_score=Decimal("1.00"),
+            tds_deducted=tds_deducted,
+            status="APPROVED",
+            approved_by=request.user,
+            approved_at=timezone.now(),
+        )
+
+        ReconciliationMatch.objects.filter(
+            company=current_company, bank_transaction=tx, status="SUGGESTED"
+        ).update(status="REJECTED")
+
+        tx.status = "RECONCILED"
+        tx.save(update_fields=["status"])
+
+        AuditLog.objects.create(
+            company=current_company,
+            actor=request.user,
+            action="MANUAL_LINKED",
+            target_type="ReconciliationMatch",
+            target_id=match.id,
+            metadata={
+                "bank_transaction_id": tx.id,
+                "invoice_id": payment.invoice_id,
+                "cash_amount": str(tx.amount),
+                "tds_deducted": str(tds_deducted),
+                "payment_id": payment.id,
+            },
+        )
+
+    return Response(
+        {
+            "message": "Transaction manually matched and payment recorded.",
+            "match_id": match.id,
+            "payment_id": payment.id,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def api_v2_audit_logs(request):
+    """
+    Return recent immutable AuditLog entries for current_company.
+    """
+    current_company, _ = get_user_company_context(request)
+    if current_company is None:
+        return Response(
+            {"error": "No active company profile found."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    logs = (
+        AuditLog.objects.filter(company=current_company)
+        .select_related("actor")
+        .order_by("-created_at")[:50]
+    )
+    return Response(
+        {"audit_logs": AuditLogSerializer(logs, many=True).data},
         status=status.HTTP_200_OK,
     )

@@ -4,7 +4,9 @@ from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from .models import (
     AuditLog,
@@ -264,3 +266,168 @@ class ReconciliationParserAndEngineTests(TestCase):
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+
+class ReconciliationApiAndSecurityTests(TestCase):
+    def setUp(self):
+        self.user_a = User.objects.create_user(
+            username="a@company.com", email="a@company.com", password="Password123!"
+        )
+        self.company_a = Company.objects.create(
+            name="Company A", email="a@company.com", phone="9000000001", address="BLR"
+        )
+        Membership.objects.create(user=self.user_a, company=self.company_a, role="OWNER")
+
+        self.user_b = User.objects.create_user(
+            username="b@company.com", email="b@company.com", password="Password123!"
+        )
+        self.company_b = Company.objects.create(
+            name="Company B", email="b@company.com", phone="9000000002", address="MUM"
+        )
+        Membership.objects.create(user=self.user_b, company=self.company_b, role="OWNER")
+
+        self.cust_a = Customer.objects.create(
+            company=self.company_a,
+            name="Veritas Digital Media",
+            email="ap@veritas.in",
+            phone="9888811111",
+            address="Mumbai",
+        )
+        self.inv_a = Invoice.objects.create(
+            company=self.company_a,
+            customer=self.cust_a,
+            invoice_number="INV-A-101",
+            issue_date=date(2026, 11, 1),
+            due_date=date(2026, 12, 30),
+            status="SENT",
+            total=Decimal("10000.00"),
+        )
+
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.user_a)
+
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.user_b)
+
+    def test_ingest_validation_and_202_polling(self):
+        bad_file = SimpleUploadedFile("malware.exe", b"MZ...", content_type="application/octet-stream")
+        resp = self.client_a.post("/api/v2/ingest/", {"file": bad_file}, format="multipart")
+        self.assertEqual(resp.status_code, 400)
+
+        csv_bytes = (
+            "Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+            "15/11/2026,RTGS-HDFC1122334455-VERITAS INV-A-101 TDS 194J,HDFC1122334455,15/11/2026,,9000.00,90000.00\n"
+        ).encode("utf-8")
+        good_file = SimpleUploadedFile("stmt.csv", csv_bytes, content_type="text/csv")
+
+        # Even if client passes company_id of company_b, server ignores it and scopes to company_a
+        resp = self.client_a.post(
+            "/api/v2/ingest/",
+            {"file": good_file, "company_id": self.company_b.id},
+            format="multipart",
+        )
+        self.assertEqual(resp.status_code, 202)
+        job_id = resp.data["job_id"]
+
+        poll = self.client_a.get(f"/api/v2/ingest/{job_id}/")
+        self.assertEqual(poll.status_code, 200)
+        self.assertEqual(poll.data["status"], "COMPLETED")
+        self.assertEqual(poll.data["processed_rows"], 1)
+
+        # Cross-company isolation: User B cannot poll User A's job
+        poll_b = self.client_b.get(f"/api/v2/ingest/{job_id}/")
+        self.assertEqual(poll_b.status_code, 404)
+
+    def test_atomic_approve_tds_flips_invoice_to_paid_and_prevents_double_approve(self):
+        csv_bytes = (
+            "Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+            "15/11/2026,RTGS-HDFC1122334455-VERITAS INV-A-101,HDFC1122334455,15/11/2026,,9000.00,90000.00\n"
+        ).encode("utf-8")
+        good_file = SimpleUploadedFile("tds.csv", csv_bytes, content_type="text/csv")
+        self.client_a.post("/api/v2/ingest/", {"file": good_file}, format="multipart")
+
+        tx_list = self.client_a.get("/api/v2/transactions/?status=SUGGESTED").data
+        self.assertEqual(len(tx_list["transactions"]), 1)
+        match = tx_list["transactions"][0]["matches"][0]
+        self.assertEqual(match["match_type"], "TDS_194J")
+        self.assertEqual(Decimal(match["tds_deducted"]), Decimal("1000.00"))
+
+        # Cross-company: User B cannot approve User A's match
+        resp_b = self.client_b.post(f"/api/v2/matches/{match['id']}/approve/")
+        self.assertEqual(resp_b.status_code, 404)
+
+        # User A approves -> bank_tx.amount (9000) + tds_deducted (1000) = 10000 -> PAID
+        resp_a = self.client_a.post(f"/api/v2/matches/{match['id']}/approve/")
+        self.assertEqual(resp_a.status_code, 200)
+
+        self.inv_a.refresh_from_db()
+        self.assertEqual(self.inv_a.status, "PAID")
+        payment = self.inv_a.payments.first()
+        self.assertIsNotNone(payment)
+        self.assertEqual(payment.amount, Decimal("10000.00"))
+        self.assertIn("TDS", payment.notes)
+
+        # Second approval attempt must be rejected cleanly (no overpayment)
+        resp_dup = self.client_a.post(f"/api/v2/matches/{match['id']}/approve/")
+        self.assertEqual(resp_dup.status_code, 400)
+        self.assertEqual(self.inv_a.payments.count(), 1)
+
+    def test_manual_match_and_immutable_audit_log(self):
+        inv_manual = Invoice.objects.create(
+            company=self.company_a,
+            customer=self.cust_a,
+            invoice_number="INV-A-202",
+            issue_date=date(2026, 11, 5),
+            due_date=date(2026, 12, 30),
+            status="SENT",
+            total=Decimal("5000.00"),
+        )
+        job = IngestionJob.objects.create(company=self.company_a, file_name="manual.csv")
+        tx = BankTransaction.objects.create(
+            company=self.company_a,
+            ingestion_job=job,
+            transaction_date=date(2026, 11, 16),
+            narration="NEFT UNKNOWN REF",
+            utr_number="UTRMANUAL999",
+            amount=Decimal("5000.00"),
+            transaction_type="CREDIT",
+            row_hash="manual_unique_hash_1",
+            status="UNMATCHED",
+        )
+
+        # Cross-company manual match blocked
+        resp_b = self.client_b.post(
+            f"/api/v2/transactions/{tx.id}/manual-match/",
+            {"invoice_id": inv_manual.id},
+            format="json",
+        )
+        self.assertEqual(resp_b.status_code, 404)
+
+        resp_a = self.client_a.post(
+            f"/api/v2/transactions/{tx.id}/manual-match/",
+            {"invoice_id": inv_manual.id, "tds_deducted": "0.00"},
+            format="json",
+        )
+        self.assertEqual(resp_a.status_code, 200)
+        inv_manual.refresh_from_db()
+        tx.refresh_from_db()
+        self.assertEqual(inv_manual.status, "PAID")
+        self.assertEqual(tx.status, "RECONCILED")
+
+        # AuditLog immutability check
+        log = AuditLog.objects.filter(company=self.company_a, action="MANUAL_LINKED").first()
+        self.assertIsNotNone(log)
+        with self.assertRaises(ValueError):
+            log.action = "MATCH_REJECTED"
+            log.save()
+        with self.assertRaises(PermissionError):
+            log.delete()
+
+    def test_sample_ingest_endpoint_end_to_end(self):
+        resp = self.client_a.post("/api/v2/ingest/sample/")
+        self.assertEqual(resp.status_code, 202)
+        poll = self.client_a.get(f"/api/v2/ingest/{resp.data['job_id']}/")
+        self.assertEqual(poll.status_code, 200)
+        self.assertEqual(poll.data["status"], "COMPLETED")
+        self.assertEqual(poll.data["duplicates_skipped"], 2)
+        self.assertEqual(poll.data["processed_rows"], 18)

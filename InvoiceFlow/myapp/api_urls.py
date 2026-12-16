@@ -30,4 +30,13 @@ urlpatterns = [
     # Report & Analytics endpoints
     path("reports/summary/", api_views.api_reports_summary, name="api_reports_summary"),
     path("reports/export/", views.export_report, name="api_export_report"),
+    # v2.0 Bank Reconciliation Engine endpoints
+    path("v2/ingest/", api_views.api_v2_ingest, name="api_v2_ingest"),
+    path("v2/ingest/sample/", api_views.api_v2_ingest_sample, name="api_v2_ingest_sample"),
+    path("v2/ingest/<int:job_id>/", api_views.api_v2_ingest_status, name="api_v2_ingest_status"),
+    path("v2/transactions/", api_views.api_v2_transactions_list, name="api_v2_transactions_list"),
+    path("v2/matches/<int:match_id>/approve/", api_views.api_v2_approve_match, name="api_v2_approve_match"),
+    path("v2/matches/<int:match_id>/reject/", api_views.api_v2_reject_match, name="api_v2_reject_match"),
+    path("v2/transactions/<int:tx_id>/manual-match/", api_views.api_v2_manual_match, name="api_v2_manual_match"),
+    path("v2/audit-logs/", api_views.api_v2_audit_logs, name="api_v2_audit_logs"),
 ]
