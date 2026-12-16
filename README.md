@@ -73,12 +73,12 @@ Designed for multi-tenant business operations, InvoiceFlow enables companies and
 
 ---
 
-## 🏗️ System Architecture
+## 🏗️ System Architecture (v2.0)
 
 ```mermaid
 flowchart TD
     subgraph Client ["Client Browser"]
-        ReactApp["React 19 SPA (Vite)\n(Components, Tab Auth, State)"]
+        ReactApp["React 19 SPA (Vite)\n(Billing + Reconciliation Workbench)"]
         Storage["sessionStorage + window.name\n(Tab Isolation)"]
         Channel["BroadcastChannel\n(Cross-Tab Sync)"]
         ReactApp <--> Storage
@@ -89,21 +89,29 @@ flowchart TD
         VercelCDN["Vercel Edge Network\n(Static Assets /dist)"]
         RewriteRules["API Rewrites\n/api/* -> Render Backend"]
         VercelCDN --> ReactApp
-        ReactApp -- API Requests --> RewriteRules
+        ReactApp -- "HTTPS + CSRF + Polling (/api/v2/*)" --> RewriteRules
     end
 
     subgraph Backend ["Backend Hosting (Render)"]
         Gunicorn["Gunicorn WSGI Server"]
-        DjangoApp["Django 5.0 REST API\n(Session Auth, CSRF Middleware)"]
+        DjangoApp["Django 5.0 REST API\n(Session Auth, CSRF, select_for_update)"]
         ReportLab["ReportLab PDF Engine"]
         RewriteRules --> Gunicorn
         Gunicorn --> DjangoApp
         DjangoApp --> ReportLab
     end
 
-    subgraph Database ["Database (Supabase / PostgreSQL)"]
-        Postgres[("PostgreSQL\n(Multi-tenant Relational DB)")]
+    subgraph AsyncQueue ["Asynchronous Worker Tier"]
+        Redis[("Redis Broker\n(REDIS_URL)")]
+        CeleryWorker["Celery Worker\n(parsers.py + reconciler.py)"]
+        DjangoApp -- "202 Accepted\nEnqueue Job" --> Redis
+        Redis --> CeleryWorker
+    end
+
+    subgraph Database ["Database (Supabase / PostgreSQL + pg_trgm)"]
+        Postgres[("PostgreSQL\n(Multi-tenant DB + GIN Trigram Indexes)")]
         DjangoApp <--> Postgres
+        CeleryWorker <--> Postgres
     end
 ```
 
@@ -120,6 +128,13 @@ erDiagram
     INVOICE ||--o{ INVOICE_ITEM : contains
     PRODUCT ||--o{ INVOICE_ITEM : included_in
     INVOICE ||--o{ PAYMENT : has
+    COMPANY ||--o{ INGESTION_JOB : runs
+    INGESTION_JOB ||--o{ BANK_TRANSACTION : ingests
+    COMPANY ||--o{ BANK_TRANSACTION : owns
+    BANK_TRANSACTION ||--o{ RECONCILIATION_MATCH : suggests
+    INVOICE ||--o{ RECONCILIATION_MATCH : matched_to
+    COMPANY ||--o{ AUDIT_LOG : records
+    USER ||--o{ AUDIT_LOG : performs
 ```
 
 ---
@@ -130,7 +145,7 @@ erDiagram
 InvoiceFlow/
 ├── .env.example                       # Reference environment variables
 ├── .gitignore                         # Git exclusion rules
-├── requirements.txt                   # Backend Python dependencies
+├── requirements.txt                   # Backend Python dependencies (Django, DRF, Celery, Redis)
 ├── README.md                          # Comprehensive project documentation
 │
 ├── frontend/                          # React 19 + Vite Frontend SPA
@@ -142,16 +157,17 @@ InvoiceFlow/
 │   │   ├── App.jsx                    # Primary app router, auth state & tab lifecycle
 │   │   ├── App.css                    # WCAG AA compliant responsive design system
 │   │   ├── services/
-│   │   │   └── api.js                 # DRF API client (CSRF, cookies & error handling)
+│   │   │   └── api.js                 # DRF API client (CSRF, FormData & v2 polling)
 │   │   └── components/
 │   │       ├── Dashboard.jsx          # Metrics, workspace stats & company switcher
-│   │       ├── Login.jsx              # Secure session login interface
-│   │       ├── Signup.jsx             # User registration
+│   │       ├── Login.jsx              # Secure session login interface (password toggle)
+│   │       ├── Signup.jsx             # User registration (password toggle)
 │   │       ├── Customers.jsx          # Customer/Client CRUD interface
 │   │       ├── Products.jsx           # Product/Service catalog management
 │   │       ├── Invoices.jsx           # Invoice builder, status & PDF triggers
 │   │       ├── Payments.jsx           # Payment recording & reconciliation
 │   │       ├── Reports.jsx            # Financial reporting and export hub
+│   │       ├── Reconciliation.jsx     # v2.0 Split-screen bank reconciliation workbench
 │   │       └── CompanyRequiredState.jsx # Reusable empty state for new workspaces
 │   └── dist/                          # Compiled production assets
 │
@@ -159,15 +175,20 @@ InvoiceFlow/
     ├── manage.py                      # Django management script
     ├── assets/                        # Diagrams, screenshots, and visual assets
     ├── InvoiceFlow/                   # Project configuration
-    │   ├── settings.py                # Security, DRF, database & cookie configuration
+    │   ├── settings.py                # Security, DRF, Celery, pg_trgm & DB config
+    │   ├── celery.py                  # Celery worker application
     │   ├── urls.py                    # Root URL router (/api/* and views)
     │   └── wsgi.py                    # WSGI entry point for Gunicorn
     └── myapp/                         # Core Django application
-        ├── models.py                  # PostgreSQL relational schema
-        ├── serializers.py             # DRF Model serializers
-        ├── api_views.py               # REST API views (auth, clients, invoices, payments)
+        ├── models.py                  # PostgreSQL relational schema + GIN trigram indexes
+        ├── serializers.py             # DRF Model serializers (v1 & v2)
+        ├── api_views.py               # REST API views (v1 + /api/v2/* reconciliation)
         ├── api_urls.py                # REST API route mappings
-        ├── views.py                   # Legacy template views & PDF generation logic
+        ├── parsers.py                 # Idempotent HDFC/ICICI/standard CSV parser (SHA-256)
+        ├── reconciler.py              # 3-tier deterministic + pg_trgm matching engine
+        ├── tasks.py                   # Celery background ingestion & matching task
+        ├── views.py                   # Legacy template views & ReportLab PDF generation
+        ├── test_reconciliation.py     # v2 parser, 3-tier matcher, locking & isolation tests
         ├── tests.py                   # 100+ comprehensive automated unit & integration tests
         ├── test_browser_auth.py       # Real Chrome DevTools Protocol (CDP) E2E tests
         └── migrations/                # Database migration history
