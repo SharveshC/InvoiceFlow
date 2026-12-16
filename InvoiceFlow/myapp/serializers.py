@@ -2,7 +2,19 @@ from decimal import Decimal
 from django.contrib.auth.models import User
 from django.db.models import Sum
 from rest_framework import serializers
-from .models import Company, Membership, Customer, Product, Invoice, InvoiceItem, Payment
+from .models import (
+    AuditLog,
+    BankTransaction,
+    Company,
+    Customer,
+    IngestionJob,
+    Invoice,
+    InvoiceItem,
+    Membership,
+    Payment,
+    Product,
+    ReconciliationMatch,
+)
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -19,6 +31,95 @@ class CompanySerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class IngestionJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestionJob
+        fields = [
+            "id",
+            "file_name",
+            "status",
+            "total_rows",
+            "processed_rows",
+            "duplicates_skipped",
+            "error_log",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = fields
+
+
+class ReconciliationMatchSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    customer_name = serializers.CharField(source="invoice.customer.name", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="invoice.total", max_digits=12, decimal_places=2, read_only=True
+    )
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    match_type_display = serializers.CharField(source="get_match_type_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = ReconciliationMatch
+        fields = [
+            "id",
+            "bank_transaction",
+            "invoice",
+            "invoice_number",
+            "customer_name",
+            "invoice_total",
+            "invoice_status",
+            "split_invoice_ids",
+            "match_type",
+            "match_type_display",
+            "confidence_score",
+            "tds_deducted",
+            "status",
+            "approved_by_name",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BankTransactionSerializer(serializers.ModelSerializer):
+    matches = ReconciliationMatchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BankTransaction
+        fields = [
+            "id",
+            "ingestion_job",
+            "transaction_date",
+            "narration",
+            "utr_number",
+            "amount",
+            "balance",
+            "transaction_type",
+            "row_hash",
+            "status",
+            "created_at",
+            "matches",
+        ]
+        read_only_fields = fields
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "actor_username",
+            "action",
+            "target_type",
+            "target_id",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class CustomerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Customer
@@ -26,11 +127,189 @@ class CustomerSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class IngestionJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestionJob
+        fields = [
+            "id",
+            "file_name",
+            "status",
+            "total_rows",
+            "processed_rows",
+            "duplicates_skipped",
+            "error_log",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = fields
+
+
+class ReconciliationMatchSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    customer_name = serializers.CharField(source="invoice.customer.name", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="invoice.total", max_digits=12, decimal_places=2, read_only=True
+    )
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    match_type_display = serializers.CharField(source="get_match_type_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = ReconciliationMatch
+        fields = [
+            "id",
+            "bank_transaction",
+            "invoice",
+            "invoice_number",
+            "customer_name",
+            "invoice_total",
+            "invoice_status",
+            "split_invoice_ids",
+            "match_type",
+            "match_type_display",
+            "confidence_score",
+            "tds_deducted",
+            "status",
+            "approved_by_name",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BankTransactionSerializer(serializers.ModelSerializer):
+    matches = ReconciliationMatchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BankTransaction
+        fields = [
+            "id",
+            "ingestion_job",
+            "transaction_date",
+            "narration",
+            "utr_number",
+            "amount",
+            "balance",
+            "transaction_type",
+            "row_hash",
+            "status",
+            "created_at",
+            "matches",
+        ]
+        read_only_fields = fields
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "actor_username",
+            "action",
+            "target_type",
+            "target_id",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = ["id", "company", "name", "description", "price", "tax", "created_at"]
         read_only_fields = ["id", "created_at"]
+
+
+class IngestionJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestionJob
+        fields = [
+            "id",
+            "file_name",
+            "status",
+            "total_rows",
+            "processed_rows",
+            "duplicates_skipped",
+            "error_log",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = fields
+
+
+class ReconciliationMatchSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    customer_name = serializers.CharField(source="invoice.customer.name", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="invoice.total", max_digits=12, decimal_places=2, read_only=True
+    )
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    match_type_display = serializers.CharField(source="get_match_type_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = ReconciliationMatch
+        fields = [
+            "id",
+            "bank_transaction",
+            "invoice",
+            "invoice_number",
+            "customer_name",
+            "invoice_total",
+            "invoice_status",
+            "split_invoice_ids",
+            "match_type",
+            "match_type_display",
+            "confidence_score",
+            "tds_deducted",
+            "status",
+            "approved_by_name",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BankTransactionSerializer(serializers.ModelSerializer):
+    matches = ReconciliationMatchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BankTransaction
+        fields = [
+            "id",
+            "ingestion_job",
+            "transaction_date",
+            "narration",
+            "utr_number",
+            "amount",
+            "balance",
+            "transaction_type",
+            "row_hash",
+            "status",
+            "created_at",
+            "matches",
+        ]
+        read_only_fields = fields
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "actor_username",
+            "action",
+            "target_type",
+            "target_id",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class InvoiceItemSerializer(serializers.ModelSerializer):
@@ -70,6 +349,95 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "remaining_amount",
         ]
         read_only_fields = ["id", "created_at"]
+
+
+class IngestionJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestionJob
+        fields = [
+            "id",
+            "file_name",
+            "status",
+            "total_rows",
+            "processed_rows",
+            "duplicates_skipped",
+            "error_log",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = fields
+
+
+class ReconciliationMatchSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    customer_name = serializers.CharField(source="invoice.customer.name", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="invoice.total", max_digits=12, decimal_places=2, read_only=True
+    )
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    match_type_display = serializers.CharField(source="get_match_type_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = ReconciliationMatch
+        fields = [
+            "id",
+            "bank_transaction",
+            "invoice",
+            "invoice_number",
+            "customer_name",
+            "invoice_total",
+            "invoice_status",
+            "split_invoice_ids",
+            "match_type",
+            "match_type_display",
+            "confidence_score",
+            "tds_deducted",
+            "status",
+            "approved_by_name",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BankTransactionSerializer(serializers.ModelSerializer):
+    matches = ReconciliationMatchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BankTransaction
+        fields = [
+            "id",
+            "ingestion_job",
+            "transaction_date",
+            "narration",
+            "utr_number",
+            "amount",
+            "balance",
+            "transaction_type",
+            "row_hash",
+            "status",
+            "created_at",
+            "matches",
+        ]
+        read_only_fields = fields
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "actor_username",
+            "action",
+            "target_type",
+            "target_id",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
 
     def _get_paid_sum(self, obj):
         if hasattr(obj, "annotated_paid_amount") and obj.annotated_paid_amount is not None:
@@ -112,4 +480,93 @@ class PaymentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+
+class IngestionJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IngestionJob
+        fields = [
+            "id",
+            "file_name",
+            "status",
+            "total_rows",
+            "processed_rows",
+            "duplicates_skipped",
+            "error_log",
+            "created_at",
+            "completed_at",
+        ]
+        read_only_fields = fields
+
+
+class ReconciliationMatchSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    customer_name = serializers.CharField(source="invoice.customer.name", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="invoice.total", max_digits=12, decimal_places=2, read_only=True
+    )
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True)
+    match_type_display = serializers.CharField(source="get_match_type_display", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = ReconciliationMatch
+        fields = [
+            "id",
+            "bank_transaction",
+            "invoice",
+            "invoice_number",
+            "customer_name",
+            "invoice_total",
+            "invoice_status",
+            "split_invoice_ids",
+            "match_type",
+            "match_type_display",
+            "confidence_score",
+            "tds_deducted",
+            "status",
+            "approved_by_name",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BankTransactionSerializer(serializers.ModelSerializer):
+    matches = ReconciliationMatchSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = BankTransaction
+        fields = [
+            "id",
+            "ingestion_job",
+            "transaction_date",
+            "narration",
+            "utr_number",
+            "amount",
+            "balance",
+            "transaction_type",
+            "row_hash",
+            "status",
+            "created_at",
+            "matches",
+        ]
+        read_only_fields = fields
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_username = serializers.CharField(source="actor.username", read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "actor_username",
+            "action",
+            "target_type",
+            "target_id",
+            "metadata",
+            "created_at",
+        ]
+        read_only_fields = fields
 

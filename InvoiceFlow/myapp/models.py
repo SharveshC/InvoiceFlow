@@ -1,5 +1,7 @@
-from django.db import models
+from decimal import Decimal
 from django.contrib.auth.models import User
+from django.contrib.postgres.indexes import GinIndex
+from django.db import models
 
 
 class Company(models.Model):
@@ -64,6 +66,15 @@ class Customer(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            GinIndex(
+                fields=["name"],
+                name="customer_name_trgm_idx",
+                opclasses=["gin_trgm_ops"],
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -190,3 +201,158 @@ class Payment(models.Model):
 
     def __str__(self):
         return f"{self.invoice.invoice_number} - ₹{self.amount}"
+
+
+class IngestionJob(models.Model):
+    STATUS_CHOICES = [
+        ("PENDING", "Pending"),
+        ("PROCESSING", "Processing"),
+        ("COMPLETED", "Completed"),
+        ("FAILED", "Failed"),
+    ]
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="ingestion_jobs"
+    )
+    file_name = models.CharField(max_length=255)
+    file_path = models.CharField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="PENDING")
+    total_rows = models.PositiveIntegerField(default=0)
+    processed_rows = models.PositiveIntegerField(default=0)
+    duplicates_skipped = models.PositiveIntegerField(default=0)
+    error_log = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.company.name} - {self.file_name} ({self.status})"
+
+
+class BankTransaction(models.Model):
+    TRANSACTION_TYPE_CHOICES = [
+        ("CREDIT", "Credit"),
+        ("DEBIT", "Debit"),
+    ]
+
+    STATUS_CHOICES = [
+        ("UNMATCHED", "Unmatched"),
+        ("SUGGESTED", "Suggested"),
+        ("RECONCILED", "Reconciled"),
+        ("IGNORED", "Ignored"),
+    ]
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="bank_transactions"
+    )
+    ingestion_job = models.ForeignKey(
+        IngestionJob, on_delete=models.CASCADE, related_name="transactions"
+    )
+    transaction_date = models.DateField()
+    narration = models.TextField()
+    utr_number = models.CharField(max_length=100, db_index=True, blank=True, default="")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    balance = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    transaction_type = models.CharField(max_length=10, choices=TRANSACTION_TYPE_CHOICES)
+    row_hash = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="UNMATCHED")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-transaction_date", "-id"]
+        indexes = [
+            GinIndex(
+                fields=["narration"],
+                name="banktx_narration_trgm_idx",
+                opclasses=["gin_trgm_ops"],
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.transaction_date} | {self.transaction_type} ₹{self.amount}"
+
+
+class ReconciliationMatch(models.Model):
+    MATCH_TYPE_CHOICES = [
+        ("EXACT_UTR", "Exact UTR / Invoice"),
+        ("TDS_194C", "TDS u/s 194C (2%)"),
+        ("TDS_194J", "TDS u/s 194J (10%)"),
+        ("SPLIT_PAYMENT", "Split / Lump-Sum Payment"),
+        ("FUZZY_PG_TRGM", "Fuzzy Name Match"),
+        ("MANUAL", "Manual Match"),
+    ]
+
+    STATUS_CHOICES = [
+        ("SUGGESTED", "Suggested"),
+        ("APPROVED", "Approved"),
+        ("REJECTED", "Rejected"),
+    ]
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="reconciliation_matches"
+    )
+    bank_transaction = models.ForeignKey(
+        BankTransaction, on_delete=models.CASCADE, related_name="matches"
+    )
+    invoice = models.ForeignKey(
+        Invoice, on_delete=models.CASCADE, related_name="reconciliation_matches"
+    )
+    split_invoice_ids = models.JSONField(default=list, blank=True)
+    match_type = models.CharField(max_length=20, choices=MATCH_TYPE_CHOICES)
+    confidence_score = models.DecimalField(max_digits=3, decimal_places=2)
+    tds_deducted = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="SUGGESTED")
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_reconciliation_matches",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-confidence_score", "-created_at"]
+
+    def __str__(self):
+        return f"{self.match_type} ({self.confidence_score}) -> {self.invoice.invoice_number}"
+
+
+class AuditLog(models.Model):
+    ACTION_CHOICES = [
+        ("MATCH_APPROVED", "Match Approved"),
+        ("MATCH_REJECTED", "Match Rejected"),
+        ("MANUAL_LINKED", "Manual Linked"),
+        ("BATCH_INGESTED", "Batch Ingested"),
+    ]
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="audit_logs"
+    )
+    actor = models.ForeignKey(
+        User, on_delete=models.PROTECT, related_name="audit_logs"
+    )
+    action = models.CharField(max_length=30, choices=ACTION_CHOICES)
+    target_type = models.CharField(max_length=50)
+    target_id = models.PositiveIntegerField()
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValueError("AuditLog entries are immutable and cannot be updated.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("AuditLog entries are immutable and cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.company.name} | {self.action} on {self.target_type}#{self.target_id}"

@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",
     "rest_framework",
     "myapp",
 ]
@@ -181,6 +182,7 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+PRIVATE_UPLOAD_ROOT = BASE_DIR / "private_uploads"
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.0/ref/settings/#default-auto-field
@@ -269,3 +271,22 @@ if IS_PRODUCTION and hsts_seconds_env:
     SECURE_HSTS_PRELOAD = os.getenv("SECURE_HSTS_PRELOAD", "False").strip().lower() in ("true", "1", "yes")
 else:
     SECURE_HSTS_SECONDS = 0
+
+# ==============================================================================
+# CELERY & REDIS CONFIGURATION (v2.0 Reconciliation Engine)
+# ==============================================================================
+REDIS_URL = os.getenv("REDIS_URL", "")
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL") or REDIS_URL or "memory://"
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND") or REDIS_URL or "cache+memory://"
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = TIME_ZONE
+
+# Run tasks synchronously in automated tests or when no Redis broker URL is configured
+_eager_env = os.getenv("CELERY_TASK_ALWAYS_EAGER")
+if _eager_env is not None:
+    CELERY_TASK_ALWAYS_EAGER = _eager_env.strip().lower() in ("true", "1", "yes")
+else:
+    CELERY_TASK_ALWAYS_EAGER = IS_TESTING or not bool(REDIS_URL)
+CELERY_TASK_EAGER_PROPAGATES = True
