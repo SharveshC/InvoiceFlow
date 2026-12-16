@@ -38,7 +38,6 @@ from .serializers import (
     CompanySerializer,
     CustomerSerializer,
     IngestionJobSerializer,
-    InvoiceItemSerializer,
     InvoiceSerializer,
     PaymentSerializer,
     ProductSerializer,
@@ -1869,7 +1868,11 @@ def api_v2_transactions_list(request):
             "invoice_number": inv.invoice_number,
             "customer_name": inv.customer.name,
             "total": str(inv.total),
-            "remaining_amount": str(inv._balance_due),
+            "remaining_amount": str(
+                (inv.total - Decimal(str(getattr(inv, "paid_sum", None) or "0.00"))).quantize(
+                    Decimal("0.01")
+                )
+            ),
             "status": inv.status,
         }
         for inv in _get_open_invoices_with_balance(current_company)
@@ -1923,6 +1926,11 @@ def api_v2_approve_match(request, match_id):
             .filter(id=match.bank_transaction_id, company=current_company)
             .first()
         )
+        if tx is None:
+            return Response(
+                {"error": "Associated bank transaction not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         if match.status != "SUGGESTED":
             return Response(
@@ -2073,6 +2081,11 @@ def api_v2_reject_match(request, match_id):
             .filter(id=match.bank_transaction_id, company=current_company)
             .first()
         )
+        if tx is None:
+            return Response(
+                {"error": "Associated bank transaction not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         has_remaining = ReconciliationMatch.objects.filter(
             company=current_company, bank_transaction=tx, status="SUGGESTED"
         ).exists()
