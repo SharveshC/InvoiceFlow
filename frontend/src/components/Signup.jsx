@@ -1,6 +1,36 @@
 import { useState } from 'react';
 import { signupUser } from '../services/api';
 
+const GOOGLE_EMAIL_REGEX = /^[a-z0-9._%+-]+@(gmail|googlemail)\.com$/;
+
+const PASSWORD_RULES = [
+  {
+    id: 'length',
+    label: 'At least 8 characters',
+    test: (p) => p.length >= 8,
+  },
+  {
+    id: 'upper',
+    label: 'At least 1 uppercase letter',
+    test: (p) => /[A-Z]/.test(p),
+  },
+  {
+    id: 'lower',
+    label: 'At least 1 lowercase letter',
+    test: (p) => /[a-z]/.test(p),
+  },
+  {
+    id: 'number',
+    label: 'At least 1 number',
+    test: (p) => /\d/.test(p),
+  },
+  {
+    id: 'special',
+    label: 'At least 1 special character',
+    test: (p) => /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(p),
+  },
+];
+
 function Signup({ onSignupSuccess, onSwitchToLogin }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -13,10 +43,29 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
 
-    if (!fullName.trim() || !email.trim() || !password || !confirmPassword) {
+    const trimmedName = fullName.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!trimmedName || !normalizedEmail || !password || !confirmPassword) {
       setError('Please fill in all required fields.');
+      return;
+    }
+
+    if (!GOOGLE_EMAIL_REGEX.test(normalizedEmail)) {
+      setError('Please use a valid Google (@gmail.com) email address.');
+      return;
+    }
+
+    const failedRules = PASSWORD_RULES.filter((rule) => !rule.test(password));
+    if (failedRules.length > 0) {
+      setError(
+        `Password must meet all requirements: ${failedRules
+          .map((rule) => rule.label.toLowerCase())
+          .join(', ')}.`
+      );
       return;
     }
 
@@ -28,8 +77,8 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
     setLoading(true);
     try {
       const data = await signupUser(
-        fullName.trim(),
-        email.trim(),
+        trimmedName,
+        normalizedEmail,
         password,
         confirmPassword
       );
@@ -44,12 +93,12 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
   return (
     <div className="auth-card">
       {error && (
-        <div className="dashboard-alert error">
+        <div className="dashboard-alert error" role="alert" aria-live="assertive">
           <span>{error}</span>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="auth-form">
+      <form onSubmit={handleSubmit} className="auth-form" noValidate>
         <div className="form-group">
           <label htmlFor="signup-name">Full Name</label>
           <input
@@ -57,7 +106,10 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
             type="text"
             placeholder="John Doe"
             value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
+            onChange={(e) => {
+              setFullName(e.target.value);
+              if (error) setError('');
+            }}
             disabled={loading}
             autoComplete="name"
             required
@@ -69,9 +121,12 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
           <input
             id="signup-email"
             type="email"
-            placeholder="name@company.com"
+            placeholder="name@gmail.com"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (error) setError('');
+            }}
             disabled={loading}
             autoComplete="email"
             required
@@ -86,7 +141,10 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
               type={showPassword ? 'text' : 'password'}
               placeholder="••••••••"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError('');
+              }}
               disabled={loading}
               autoComplete="new-password"
               required
@@ -111,6 +169,40 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
               )}
             </button>
           </div>
+          <ul
+            aria-label="Password requirements"
+            style={{
+              listStyle: 'none',
+              margin: '6px 0 0 0',
+              padding: '8px 10px',
+              backgroundColor: 'var(--bg-surface-elevated)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+              fontSize: '12px',
+              lineHeight: 1.4,
+            }}
+          >
+            {PASSWORD_RULES.map((rule) => {
+              const passed = rule.test(password);
+              return (
+                <li
+                  key={rule.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    color: passed ? '#4ade80' : 'var(--text-secondary)',
+                  }}
+                >
+                  <span aria-hidden="true">{passed ? '✓' : '○'}</span>
+                  <span>{rule.label}</span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
 
         <div className="form-group">
@@ -121,7 +213,10 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
               type={showConfirmPassword ? 'text' : 'password'}
               placeholder="••••••••"
               value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
+              onChange={(e) => {
+                setConfirmPassword(e.target.value);
+                if (error) setError('');
+              }}
               disabled={loading}
               autoComplete="new-password"
               required
