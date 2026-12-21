@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import { createCompany, switchCompany } from '../services/api';
 import { ModuleSkeletonFallback, TabPillContainer, TiltCard } from './MotionPrimitives';
+import { useGlobalShortcuts } from '../utils/motion';
 
 const Customers = lazy(() => import('./Customers'));
 const Products = lazy(() => import('./Products'));
@@ -21,6 +22,18 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
   const [formSuccess, setFormSuccess] = useState('');
   const [loading, setLoading] = useState(false);
   const [switchingId, setSwitchingId] = useState(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useGlobalShortcuts({
+    onEscape: () => {
+      if (mobileNavOpen) setMobileNavOpen(false);
+    },
+  });
+
+  const handleSelectNav = (tab) => {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+  };
 
   const handleCreateCompany = async (e) => {
     e.preventDefault();
@@ -91,7 +104,14 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
       {/* Top Header Bar */}
       <header className="dashboard-header">
         <div className="header-left">
-          <h1 className="header-brand-title">InvoiceFlow</h1>
+          <button
+            type="button"
+            className="header-brand-btn"
+            aria-label="Go to InvoiceFlow Dashboard"
+            onClick={() => handleSelectNav('dashboard')}
+          >
+            InvoiceFlow
+          </button>
           {currentCompany && (
             <div className="header-pill">
               <span>{currentCompany.name}</span>
@@ -101,6 +121,17 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          className="mobile-nav-toggle btn-secondary btn-small"
+          aria-expanded={mobileNavOpen}
+          aria-controls="primary-nav"
+          aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          onClick={() => setMobileNavOpen((prev) => !prev)}
+        >
+          {mobileNavOpen ? 'Close' : 'Menu'}
+        </button>
 
         <div className="header-right">
           <div className="user-profile-badge">
@@ -124,6 +155,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
       </header>
 
       {/* Horizontal Navigation Tabs */}
+      <div id="primary-nav" className={`dashboard-nav-wrap ${mobileNavOpen ? 'is-open' : ''}`}>
       <TabPillContainer
         activeKey={activeTab}
         className="dashboard-nav"
@@ -136,7 +168,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'dashboard'}
           data-active={activeTab === 'dashboard'}
           className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-          onClick={() => setActiveTab('dashboard')}
+          onClick={() => handleSelectNav('dashboard')}
         >
           Dashboard
         </button>
@@ -146,7 +178,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'clients'}
           data-active={activeTab === 'clients'}
           className={`nav-item ${activeTab === 'clients' ? 'active' : ''}`}
-          onClick={() => setActiveTab('clients')}
+          onClick={() => handleSelectNav('clients')}
         >
           Clients
         </button>
@@ -156,7 +188,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'products'}
           data-active={activeTab === 'products'}
           className={`nav-item ${activeTab === 'products' ? 'active' : ''}`}
-          onClick={() => setActiveTab('products')}
+          onClick={() => handleSelectNav('products')}
         >
           Products
         </button>
@@ -166,7 +198,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'invoices'}
           data-active={activeTab === 'invoices'}
           className={`nav-item ${activeTab === 'invoices' ? 'active' : ''}`}
-          onClick={() => setActiveTab('invoices')}
+          onClick={() => handleSelectNav('invoices')}
         >
           Invoices
         </button>
@@ -176,7 +208,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'payments'}
           data-active={activeTab === 'payments'}
           className={`nav-item ${activeTab === 'payments' ? 'active' : ''}`}
-          onClick={() => setActiveTab('payments')}
+          onClick={() => handleSelectNav('payments')}
         >
           Payments
         </button>
@@ -186,7 +218,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'reports'}
           data-active={activeTab === 'reports'}
           className={`nav-item ${activeTab === 'reports' ? 'active' : ''}`}
-          onClick={() => setActiveTab('reports')}
+          onClick={() => handleSelectNav('reports')}
         >
           Reports & Analytics
         </button>
@@ -196,11 +228,12 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           aria-selected={activeTab === 'reconciliation'}
           data-active={activeTab === 'reconciliation'}
           className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
-          onClick={() => setActiveTab('reconciliation')}
+          onClick={() => handleSelectNav('reconciliation')}
         >
           Reconciliation
         </button>
       </TabPillContainer>
+      </div>
 
       {/* Status Alerts */}
       {formSuccess && (

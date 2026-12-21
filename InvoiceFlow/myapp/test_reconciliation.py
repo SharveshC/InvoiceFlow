@@ -527,3 +527,72 @@ class PerformanceAndQueryCountTests(TestCase):
             resp = self.client_api.get("/api/v2/transactions/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.data["transactions"]), 5)
+
+
+class SecurityHardeningTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.user = User.objects.create_user(
+            username="sec@gmail.com", email="sec@gmail.com", password="Password123!"
+        )
+        self.company = Company.objects.create(
+            name="Sec Co", email="sec@gmail.com", phone="9000000077", address="BLR"
+        )
+        Membership.objects.create(user=self.user, company=self.company, role="OWNER")
+        self.client_api = APIClient()
+
+    def test_login_endpoint_enforces_429_throttle(self):
+        from unittest.mock import patch
+        from .api_views import LoginRateThrottle
+
+        with patch.object(LoginRateThrottle, "get_rate", return_value="2/min"):
+            r1 = self.client_api.post(
+                "/api/auth/login/",
+                {"email": "sec@gmail.com", "password": "wrong"},
+                format="json",
+            )
+            r2 = self.client_api.post(
+                "/api/auth/login/",
+                {"email": "sec@gmail.com", "password": "wrong"},
+                format="json",
+            )
+            r3 = self.client_api.post(
+                "/api/auth/login/",
+                {"email": "sec@gmail.com", "password": "wrong"},
+                format="json",
+            )
+        self.assertEqual(r1.status_code, 400)
+        self.assertEqual(r2.status_code, 400)
+        self.assertEqual(r3.status_code, 429)
+
+    def test_csv_upload_rejects_bad_mime_binary_and_invalid_utf8(self):
+        self.client_api.force_authenticate(user=self.user)
+
+        pdf_disguised = SimpleUploadedFile(
+            "fake.csv", b"%PDF-1.4\nhello", content_type="application/pdf"
+        )
+        r_mime = self.client_api.post("/api/v2/ingest/", {"file": pdf_disguised}, format="multipart")
+        self.assertEqual(r_mime.status_code, 400)
+
+        null_binary = SimpleUploadedFile(
+            "bin.csv", b"Date,Narration\n\x00\x01\x02", content_type="text/csv"
+        )
+        r_bin = self.client_api.post("/api/v2/ingest/", {"file": null_binary}, format="multipart")
+        self.assertEqual(r_bin.status_code, 400)
+
+        bad_utf8 = SimpleUploadedFile(
+            "badutf8.csv", b"\xff\xfe\x80\x81", content_type="text/csv"
+        )
+        r_utf8 = self.client_api.post("/api/v2/ingest/", {"file": bad_utf8}, format="multipart")
+        self.assertEqual(r_utf8.status_code, 400)
+
+        # Valid UTF-8 BOM CSV succeeds
+        bom_csv = (
+            b"\xef\xbb\xbfDate,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+            b"15/11/2026,NEFT-BOM-TEST,UTR123456789,15/11/2026,,100.00,100.00\n"
+        )
+        valid_bom = SimpleUploadedFile("bom.csv", bom_csv, content_type="text/csv")
+        r_ok = self.client_api.post("/api/v2/ingest/", {"file": valid_bom}, format="multipart")
+        self.assertEqual(r_ok.status_code, 202)

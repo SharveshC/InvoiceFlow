@@ -4,7 +4,28 @@ import { getCurrentUser, getCsrfToken, logoutUser, setOnAuthFailure } from './se
 import Login from './components/Login';
 import Signup from './components/Signup';
 import Dashboard from './components/Dashboard';
+import NotFound from './components/NotFound';
 import { ToastProvider } from './components/MotionPrimitives';
+
+const CURRENT_YEAR = new Date().getFullYear();
+
+const VALID_APP_PATHS = new Set([
+  '/',
+  '/login',
+  '/signup',
+  '/dashboard',
+  '/clients',
+  '/products',
+  '/invoices',
+  '/payments',
+  '/reports',
+  '/reconciliation',
+]);
+
+function isValidAppPath(pathname) {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  return VALID_APP_PATHS.has(normalized.toLowerCase());
+}
 
 const TAB_SESSION_KEY = 'invoiceflow_tab_session';
 const TAB_UNLOAD_KEY = 'invoiceflow_tab_unloaded_at';
@@ -94,6 +115,25 @@ function App() {
   const [companies, setCompanies] = useState([]);
   const [view, setView] = useState('login'); // 'login' | 'signup' | 'authenticated'
   const [loading, setLoading] = useState(true);
+  const [isNotFound, setIsNotFound] = useState(() =>
+    typeof window !== 'undefined' ? !isValidAppPath(window.location.pathname) : false
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setIsNotFound(!isValidAppPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleGoHome = () => {
+    window.history.pushState({}, '', '/');
+    setIsNotFound(false);
+    if (view !== 'authenticated') {
+      setView('login');
+    }
+  };
 
   // Record unload timestamp so refreshes can be recognized while browser restarts are expired
   useEffect(() => {
@@ -236,6 +276,14 @@ function App() {
     );
   }
 
+  if (isNotFound) {
+    return (
+      <ToastProvider>
+        <NotFound onGoHome={handleGoHome} />
+      </ToastProvider>
+    );
+  }
+
   // Authenticated view renders the full Dashboard
   if (view === 'authenticated' && user) {
     return (
@@ -259,7 +307,14 @@ function App() {
       <div className="app-shell">
         <div className="auth-container">
           <header className="auth-header">
-            <span className="brand-badge">InvoiceFlow</span>
+            <button
+              type="button"
+              className="brand-badge brand-badge-btn"
+              aria-label="Go to InvoiceFlow home"
+              onClick={handleGoHome}
+            >
+              InvoiceFlow
+            </button>
             <h1 className="auth-title">
               {view === 'signup' ? 'Create an account' : 'Welcome back'}
             </h1>
@@ -281,6 +336,10 @@ function App() {
               onSwitchToSignup={() => setView('signup')}
             />
           )}
+
+          <footer className="minimal-footer">
+            © {CURRENT_YEAR} InvoiceFlow
+          </footer>
         </div>
       </div>
     </ToastProvider>

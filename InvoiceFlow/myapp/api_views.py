@@ -14,10 +14,33 @@ from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
-from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.decorators import (
+    api_view,
+    parser_classes,
+    permission_classes,
+    throttle_classes,
+)
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+
+
+class LoginRateThrottle(AnonRateThrottle):
+    scope = "login"
+
+
+class SignupRateThrottle(AnonRateThrottle):
+    scope = "signup"
+
+
+ALLOWED_CSV_CONTENT_TYPES = {
+    "",
+    "text/csv",
+    "application/csv",
+    "text/plain",
+    "application/vnd.ms-excel",
+}
 
 from .models import (
     AuditLog,
@@ -118,6 +141,7 @@ def api_csrf_token(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([SignupRateThrottle])
 def api_signup(request):
     """
     Register a new user account and log them in.
@@ -176,6 +200,7 @@ def api_signup(request):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([LoginRateThrottle])
 def api_login(request):
     """
     Authenticate a user using email and password, creating a Django session.
@@ -1757,9 +1782,39 @@ def api_v2_ingest(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if uploaded_file.size > MAX_CSV_SIZE_BYTES:
+    content_type = (getattr(uploaded_file, "content_type", "") or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_CSV_CONTENT_TYPES:
         return Response(
-            {"error": "CSV file size must not exceed 5 MB."},
+            {"error": "Invalid file type. Please upload a valid CSV bank statement."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    max_upload_bytes = getattr(settings, "CSV_MAX_UPLOAD_BYTES", MAX_CSV_SIZE_BYTES)
+    if uploaded_file.size > max_upload_bytes:
+        max_mb = max(1, round(max_upload_bytes / (1024 * 1024)))
+        return Response(
+            {"error": f"CSV file size must not exceed {max_mb} MB."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Bounded content sanity check (reject binary/null bytes and invalid UTF-8)
+    prefix = uploaded_file.read(4096)
+    uploaded_file.seek(0)
+    if b"\x00" in prefix:
+        return Response(
+            {"error": "Uploaded file appears to be binary and is not a valid CSV."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    # Trim incomplete trailing UTF-8 continuation sequence if file exceeded 4096 bytes
+    trimmed_prefix = prefix
+    if uploaded_file.size > 4096:
+        while trimmed_prefix and (trimmed_prefix[-1] & 0xC0) == 0x80:
+            trimmed_prefix = trimmed_prefix[:-1]
+    try:
+        trimmed_prefix.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return Response(
+            {"error": "CSV file must be valid UTF-8 encoded text."},
             status=status.HTTP_400_BAD_REQUEST,
         )
 

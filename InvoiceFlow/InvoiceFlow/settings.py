@@ -33,14 +33,23 @@ SECRET_KEY = os.getenv("SECRET_KEY")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv("DEBUG", "False").strip().lower() in ("true", "1", "yes")
 
-if not DEBUG and not SECRET_KEY:
+# Check if running automated tests
+IS_TESTING = "test" in sys.argv
+
+if not DEBUG and not IS_TESTING and not SECRET_KEY:
     raise ValueError("The SECRET_KEY environment variable must be set in production.")
 
 allowed_hosts_env = os.getenv("ALLOWED_HOSTS")
 if allowed_hosts_env:
-    ALLOWED_HOSTS = [h.strip() for h in allowed_hosts_env.split(",") if h.strip()]
+    ALLOWED_HOSTS = [
+        h.strip() for h in allowed_hosts_env.split(",") if h.strip() and h.strip() != "*"
+    ]
+    if IS_TESTING and "testserver" not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append("testserver")
+elif DEBUG or IS_TESTING:
+    ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
 else:
-    ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+    ALLOWED_HOSTS = []
 
 
 # Application definition
@@ -92,9 +101,6 @@ WSGI_APPLICATION = "InvoiceFlow.wsgi.application"
 
 # Database
 # https://docs.djangoproject.com/en/5.0/ref/settings/#databases
-
-# Check if running automated tests
-IS_TESTING = "test" in sys.argv
 
 # Database configuration
 # Supports Supabase DATABASE_URL (via IPv4 Session Pooler) or local DB_* settings
@@ -197,6 +203,22 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "/login/"
 
 # Django REST Framework settings
+_default_throttle_rates = (
+    {
+        "anon": "10000/min",
+        "user": "10000/min",
+        "login": "10000/min",
+        "signup": "10000/min",
+    }
+    if IS_TESTING
+    else {
+        "anon": os.getenv("DRF_THROTTLE_ANON", "30/min"),
+        "user": os.getenv("DRF_THROTTLE_USER", "120/min"),
+        "login": os.getenv("DRF_THROTTLE_LOGIN", "10/min"),
+        "signup": os.getenv("DRF_THROTTLE_SIGNUP", "5/min"),
+    }
+)
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.SessionAuthentication",
@@ -204,37 +226,67 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": _default_throttle_rates,
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
 }
 
+# CORS lockdown (strictly explicit origins, zero wildcard '*' in production)
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = True
 
-# CSRF Trusted Origins for local Vite React development and production
-CSRF_TRUSTED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://invoiceflow-henna-xi.vercel.app",
-    "https://invoiceflow360.vercel.app",
-]
+_cors_env = os.getenv("CORS_ALLOWED_ORIGINS")
+if _cors_env:
+    CORS_ALLOWED_ORIGINS = [
+        origin.strip() for origin in _cors_env.split(",") if origin.strip() and origin.strip() != "*"
+    ]
+else:
+    CORS_ALLOWED_ORIGINS = ["https://invoiceflow360.vercel.app"]
+
+if DEBUG:
+    for _dev_origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        if _dev_origin not in CORS_ALLOWED_ORIGINS:
+            CORS_ALLOWED_ORIGINS.append(_dev_origin)
+
+# CSRF Trusted Origins aligned with allowed production origins (+ localhost in dev/tests)
+CSRF_TRUSTED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
+for _prod_origin in ("https://invoiceflow360.vercel.app", "https://invoiceflow-henna-xi.vercel.app"):
+    if _prod_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_prod_origin)
+
+if DEBUG or IS_TESTING:
+    for _dev_origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        if _dev_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_dev_origin)
 
 # Allow additional production trusted origins from environment if configured
 csrf_trusted_env = os.getenv("CSRF_TRUSTED_ORIGINS")
 if csrf_trusted_env:
-    CSRF_TRUSTED_ORIGINS.extend(
-        [origin.strip() for origin in csrf_trusted_env.split(",") if origin.strip()]
-    )
+    for _origin in csrf_trusted_env.split(","):
+        _cleaned = _origin.strip()
+        if _cleaned and _cleaned not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_cleaned)
 
 
 # ==============================================================================
 # PRODUCTION SECURITY & REVERSE PROXY SETTINGS
 # ==============================================================================
 
-# Check if running automated tests
-IS_TESTING = "test" in sys.argv
-
 # Determine if production security policies should be enforced
 # Production is active when DEBUG=False and not running tests
 IS_PRODUCTION = not DEBUG and not IS_TESTING
+
+# Always-on safe browser headers
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+X_FRAME_OPTIONS = "DENY"
+
+# Env-configurable max bank CSV upload size (default 5 MB)
+CSV_MAX_UPLOAD_BYTES = int(os.getenv("CSV_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 
 # Render reverse proxy HTTPS termination header
 # Render's load balancers terminate SSL and forward traffic with HTTP_X_FORWARDED_PROTO: https
@@ -266,14 +318,12 @@ CSRF_COOKIE_HTTPONLY = False
 SESSION_COOKIE_SAMESITE = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
 CSRF_COOKIE_SAMESITE = os.getenv("CSRF_COOKIE_SAMESITE", "Lax")
 
-# HTTP Strict Transport Security (HSTS)
-# Kept disabled (0) by default until HTTPS and SSL certificates are verified in production.
-hsts_seconds_env = os.getenv("SECURE_HSTS_SECONDS")
-if IS_PRODUCTION and hsts_seconds_env:
+# HTTP Strict Transport Security (HSTS) — 1 year in production; subdomains/preload opt-in
+if IS_PRODUCTION:
     try:
-        SECURE_HSTS_SECONDS = int(hsts_seconds_env)
+        SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000"))
     except ValueError:
-        SECURE_HSTS_SECONDS = 0
+        SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv("SECURE_HSTS_INCLUDE_SUBDOMAINS", "False").strip().lower() in ("true", "1", "yes")
     SECURE_HSTS_PRELOAD = os.getenv("SECURE_HSTS_PRELOAD", "False").strip().lower() in ("true", "1", "yes")
 else:
