@@ -155,7 +155,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
       </header>
 
       {/* Horizontal Navigation Tabs */}
-      <div id="primary-nav" className={`dashboard-nav-wrap ${mobileNavOpen ? 'is-open' : ''}`}>
+      <nav id="primary-nav" aria-label="Primary navigation" className={`dashboard-nav-wrap ${mobileNavOpen ? 'is-open' : ''}`}>
       <TabPillContainer
         activeKey={activeTab}
         className="dashboard-nav"
@@ -233,7 +233,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
           Reconciliation
         </button>
       </TabPillContainer>
-      </div>
+      </nav>
 
       {/* Status Alerts */}
       {formSuccess && (
@@ -264,6 +264,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
 
       {/* Main Content */}
       <main>
+        <h1 className="sr-only">InvoiceFlow Workspace</h1>
         <Suspense fallback={<ModuleSkeletonFallback />}>
         {activeTab === 'clients' ? (
           <Customers
@@ -581,7 +582,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                 onClick={() => setActiveTab('clients')}
               >
                 <div>
-                  <h4>Clients & Customers</h4>
+                  <h3>Clients & Customers</h3>
                   <p>Manage customer profiles, billing addresses, and GST numbers.</p>
                 </div>
                 <span className="module-action-link">Open Clients &rarr;</span>
@@ -592,7 +593,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                 onClick={() => setActiveTab('products')}
               >
                 <div>
-                  <h4>Products & Services</h4>
+                  <h3>Products & Services</h3>
                   <p>Catalog items, tax rates, standard pricing, and descriptions.</p>
                 </div>
                 <span className="module-action-link">Open Products &rarr;</span>
@@ -603,7 +604,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                 onClick={() => setActiveTab('invoices')}
               >
                 <div>
-                  <h4>Invoices</h4>
+                  <h3>Invoices</h3>
                   <p>Draft, dispatch, and export professional PDF invoices.</p>
                 </div>
                 <span className="module-action-link">Open Invoices &rarr;</span>
@@ -614,7 +615,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                 onClick={() => setActiveTab('payments')}
               >
                 <div>
-                  <h4>Payments</h4>
+                  <h3>Payments</h3>
                   <p>Record transactions, payment methods, and revenue flow.</p>
                 </div>
                 <span className="module-action-link">Open Payments &rarr;</span>
@@ -625,7 +626,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                 onClick={() => setActiveTab('reports')}
               >
                 <div>
-                  <h4>Reports & Analytics</h4>
+                  <h3>Reports & Analytics</h3>
                   <p>Financial summaries, revenue trends, and audit exports.</p>
                 </div>
                 <span className="module-action-link">Open Analytics &rarr;</span>

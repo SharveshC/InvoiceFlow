@@ -325,17 +325,19 @@ function App() {
             </p>
           </header>
 
-          {view === 'signup' ? (
-            <Signup
-              onSignupSuccess={handleSignupSuccess}
-              onSwitchToLogin={() => setView('login')}
-            />
-          ) : (
-            <Login
-              onLoginSuccess={handleLoginSuccess}
-              onSwitchToSignup={() => setView('signup')}
-            />
-          )}
+          <main className="auth-main">
+            {view === 'signup' ? (
+              <Signup
+                onSignupSuccess={handleSignupSuccess}
+                onSwitchToLogin={() => setView('login')}
+              />
+            ) : (
+              <Login
+                onLoginSuccess={handleLoginSuccess}
+                onSwitchToSignup={() => setView('signup')}
+              />
+            )}
+          </main>
 
           <footer className="minimal-footer">
             © {CURRENT_YEAR} InvoiceFlow

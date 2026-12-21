@@ -1,6 +1,33 @@
+import { useEffect } from 'react';
+
 const CURRENT_YEAR = new Date().getFullYear();
 
 function NotFound({ onGoHome }) {
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '404 — Page Not Found | InvoiceFlow';
+
+    let metaRobots = document.querySelector('meta[name="robots"]');
+    const createdMeta = !metaRobots;
+    const prevContent = metaRobots ? metaRobots.getAttribute('content') : null;
+
+    if (!metaRobots) {
+      metaRobots = document.createElement('meta');
+      metaRobots.setAttribute('name', 'robots');
+      document.head.appendChild(metaRobots);
+    }
+    metaRobots.setAttribute('content', 'noindex, nofollow');
+
+    return () => {
+      document.title = prevTitle;
+      if (createdMeta && metaRobots.parentNode) {
+        metaRobots.parentNode.removeChild(metaRobots);
+      } else if (metaRobots && prevContent !== null) {
+        metaRobots.setAttribute('content', prevContent);
+      }
+    };
+  }, []);
+
   return (
     <div className="app-shell">
       <main className="not-found-container">

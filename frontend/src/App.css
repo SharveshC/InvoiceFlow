@@ -327,7 +327,7 @@
   margin-top: 24px;
   text-align: center;
   font-size: 13px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 /* ==========================================================================
@@ -646,6 +646,7 @@
   background-color: var(--bg-surface-elevated);
 }
 
+.module-card h3,
 .module-card h4 {
   font-size: 15px;
   font-weight: 600;
@@ -1709,7 +1710,7 @@
 
 .demo-credentials {
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   margin: 8px 0 0 0;
   font-family: var(--font-mono);
 }
@@ -2758,6 +2759,22 @@ textarea:focus-visible {
   margin-top: 8px;
 }
 
+.auth-main {
+  width: 100%;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .minimal-footer {
   margin-top: 24px;
   font-size: 12px;
@@ -2856,5 +2873,13 @@ textarea:focus-visible {
 
   .auth-container {
     padding: 32px 16px;
+  }
+
+  .form-group input,
+  .form-group textarea,
+  .form-group select,
+  .search-input,
+  .payments-search-input {
+    font-size: 16px;
   }
 }
