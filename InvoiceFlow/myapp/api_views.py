@@ -5,9 +5,11 @@ import uuid
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Prefetch, ProtectedError, Q, Sum
+from django.db.models import Count, Prefetch, ProtectedError, Q, Sum, Value
+from django.db.models.functions import Coalesce, TruncMonth
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -45,6 +47,28 @@ from .serializers import (
 )
 from .tasks import process_ingestion_job
 from .views import get_user_company_context
+
+
+CACHE_TTL_SECONDS = 300
+
+
+def _get_company_cache_version(company_id):
+    key = f"company_cache_ver:{company_id}"
+    ver = cache.get(key)
+    if ver is None:
+        ver = 1
+        cache.set(key, ver, timeout=None)
+    return ver
+
+
+def invalidate_company_cache(company_id):
+    key = f"company_cache_ver:{company_id}"
+    try:
+        cache.incr(key)
+    except ValueError:
+        cache.set(key, 2, timeout=None)
+    cache.delete(f"company_stats:{company_id}")
+    cache.delete(f"company_payment_stats:{company_id}")
 
 
 def get_user_companies_with_role(user):
@@ -641,11 +665,13 @@ def api_invoices_list_create(request):
     if request.method == "GET":
         today = date.today()
         # Update overdue invoices dynamically matching Django HTML behavior
-        Invoice.objects.filter(
+        updated_overdue = Invoice.objects.filter(
             company=current_company,
             status__in=["DRAFT", "SENT"],
             due_date__lt=today,
         ).update(status="OVERDUE")
+        if updated_overdue:
+            invalidate_company_cache(current_company.id)
 
         search = (request.query_params.get("search") or request.query_params.get("q") or "").strip()
         status_filter = (request.query_params.get("status") or "").strip()
@@ -654,6 +680,12 @@ def api_invoices_list_create(request):
             Invoice.objects.filter(company=current_company)
             .select_related("customer")
             .prefetch_related("items__product")
+            .annotate(
+                annotated_paid_amount=Coalesce(
+                    Sum("payments__amount"),
+                    Value(Decimal("0.00")),
+                )
+            )
             .order_by("-created_at")
         )
 
@@ -829,6 +861,7 @@ def api_invoices_list_create(request):
                     line_total=v_item["line_total"],
                 )
 
+        invalidate_company_cache(current_company.id)
         return Response(
             {
                 "message": "Invoice created successfully",
@@ -870,10 +903,14 @@ def api_invoice_detail(request, invoice_id):
         if invoice.status in ["DRAFT", "SENT"] and invoice.due_date < today:
             invoice.status = "OVERDUE"
             invoice.save(update_fields=["status"])
+            invalidate_company_cache(current_company.id)
 
-        payments = Payment.objects.filter(invoice=invoice).order_by("-payment_date", "-created_at")
-        paid_amount = payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        payments = list(
+            Payment.objects.filter(invoice=invoice).order_by("-payment_date", "-created_at")
+        )
+        paid_amount = sum((p.amount for p in payments), Decimal("0.00"))
         remaining_amount = max(invoice.total - paid_amount, Decimal("0.00"))
+        invoice._cached_paid_amount = paid_amount
 
         return Response(
             {
@@ -1066,6 +1103,7 @@ def api_invoice_detail(request, invoice_id):
                     line_total=v_item["line_total"],
                 )
 
+        invalidate_company_cache(current_company.id)
         return Response(
             {
                 "message": "Invoice updated successfully",
@@ -1110,6 +1148,7 @@ def api_invoice_cancel(request, invoice_id):
 
     invoice.status = "CANCELLED"
     invoice.save(update_fields=["status"])
+    invalidate_company_cache(current_company.id)
 
     return Response(
         {
@@ -1173,6 +1212,7 @@ def _record_invoice_payment_atomic(
     else:
         invoice.status = "SENT"
     invoice.save(update_fields=["status"])
+    invalidate_company_cache(company.id)
 
     return payment, new_paid_amount, new_remaining_amount, invoice.status
 
@@ -1215,23 +1255,33 @@ def api_payments_list_create(request):
         if method:
             payments = payments.filter(payment_method=method.strip().upper())
 
-        # Active company payment metrics
-        company_payments = Payment.objects.filter(invoice__company=current_company)
-        total_received = company_payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        today = date.today()
-        this_month = company_payments.filter(
-            payment_date__year=today.year, payment_date__month=today.month
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        payment_count = company_payments.count()
+        # Active company payment metrics (single conditional aggregate, cached 5m)
+        stats_cache_key = f"company_payment_stats:{current_company.id}"
+        cached_stats = cache.get(stats_cache_key)
+        if cached_stats is None:
+            today = date.today()
+            agg = Payment.objects.filter(invoice__company=current_company).aggregate(
+                total_received=Coalesce(Sum("amount"), Value(Decimal("0.00"))),
+                this_month=Coalesce(
+                    Sum(
+                        "amount",
+                        filter=Q(payment_date__year=today.year, payment_date__month=today.month),
+                    ),
+                    Value(Decimal("0.00")),
+                ),
+                payment_count=Count("id"),
+            )
+            cached_stats = {
+                "total_received": str(agg["total_received"]),
+                "this_month": str(agg["this_month"]),
+                "payment_count": agg["payment_count"],
+            }
+            cache.set(stats_cache_key, cached_stats, timeout=CACHE_TTL_SECONDS)
 
         return Response(
             {
                 "payments": PaymentSerializer(payments, many=True).data,
-                "stats": {
-                    "total_received": str(total_received),
-                    "this_month": str(this_month),
-                    "payment_count": payment_count,
-                },
+                "stats": cached_stats,
             },
             status=status.HTTP_200_OK,
         )
@@ -1441,137 +1491,77 @@ def api_reports_summary(request):
         start_date = date(start_year, start_month, 1)
         end_date = today
 
+    # Check versioned per-company cache (5m TTL)
+    cache_ver = _get_company_cache_version(current_company.id)
+    report_cache_key = (
+        f"company_reports:{current_company.id}:v{cache_ver}:"
+        f"{preset or '6m'}:{start_date}:{end_date}"
+    )
+    cached_report = cache.get(report_cache_key)
+    if cached_report is not None:
+        return Response(cached_report, status=status.HTTP_200_OK)
+
     # 1. Base querysets scoped to current_company
     all_invoices = Invoice.objects.filter(company=current_company)
     all_payments = Payment.objects.filter(invoice__company=current_company)
 
-    # 2. Revenue Invoiced (filtered by issue_date, excluding CANCELLED)
-    invoiced_qs = all_invoices.exclude(status="CANCELLED")
-    if start_date:
-        invoiced_qs = invoiced_qs.filter(issue_date__gte=start_date)
-    if end_date:
-        invoiced_qs = invoiced_qs.filter(issue_date__lte=end_date)
-
-    total_invoiced = invoiced_qs.aggregate(total=Sum("total"))["total"] or Decimal("0.00")
-
-    # 3. Revenue Collected (filtered by payment_date)
-    collected_qs = all_payments
-    if start_date:
-        collected_qs = collected_qs.filter(payment_date__gte=start_date)
-    if end_date:
-        collected_qs = collected_qs.filter(payment_date__lte=end_date)
-
-    total_collected = collected_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-
-    # 4. Total Current Outstanding & Overdue Balances (point-in-time, actual balance of active invoices)
-    active_unpaid_invoices = all_invoices.exclude(status__in=["PAID", "CANCELLED"])
-    total_outstanding = Decimal("0.00")
-    total_overdue = Decimal("0.00")
-
-    for inv in active_unpaid_invoices:
-        inv_paid = inv.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        inv_remaining = inv.total - inv_paid
-        if inv_remaining > Decimal("0.00"):
-            total_outstanding += inv_remaining
-            if inv.due_date < today:
-                total_overdue += inv_remaining
-
-    # 5. Collection Efficiency Rate (guarded against division by zero)
-    if total_invoiced > Decimal("0.00"):
-        collection_rate = float(round((total_collected / total_invoiced) * Decimal("100.00"), 1))
-    else:
-        collection_rate = 0.0
-
-    # 6. Invoice Status Breakdown (all 5 statuses: PAID, SENT, OVERDUE, DRAFT, CANCELLED)
+    # 2. Invoice Status Breakdown + Revenue Invoiced (1 grouped query instead of 12)
     status_filter_qs = all_invoices
     if start_date:
         status_filter_qs = status_filter_qs.filter(issue_date__gte=start_date)
     if end_date:
         status_filter_qs = status_filter_qs.filter(issue_date__lte=end_date)
 
+    status_agg_map = {
+        row["status"]: row
+        for row in status_filter_qs.values("status").annotate(
+            count=Count("id"),
+            total_amount=Coalesce(Sum("total"), Value(Decimal("0.00"))),
+        )
+    }
+
     status_data = {}
+    total_invoices_count = 0
+    total_invoiced = Decimal("0.00")
     for st_code, st_label in Invoice.STATUS_CHOICES:
-        qs_st = status_filter_qs.filter(status=st_code)
-        st_count = qs_st.count()
-        st_amount = qs_st.aggregate(total=Sum("total"))["total"] or Decimal("0.00")
+        row = status_agg_map.get(st_code)
+        st_count = row["count"] if row else 0
+        st_amount = row["total_amount"] if row else Decimal("0.00")
+        total_invoices_count += st_count
+        if st_code != "CANCELLED":
+            total_invoiced += st_amount
         status_data[st_code] = {
             "label": st_label,
             "count": st_count,
             "total_amount": str(st_amount),
         }
 
-    total_invoices_count = status_filter_qs.count()
+    # 3. Payment Methods Breakdown + Revenue Collected (1 grouped query instead of 10)
+    collected_qs = all_payments
+    if start_date:
+        collected_qs = collected_qs.filter(payment_date__gte=start_date)
+    if end_date:
+        collected_qs = collected_qs.filter(payment_date__lte=end_date)
 
-    # 7. Monthly Trend (6 months sequence up to today)
-    months_list = []
-    for i in range(5, -1, -1):
-        m_year = today.year
-        m_month = today.month - i
-        while m_month <= 0:
-            m_month += 12
-            m_year -= 1
-        m_start = date(m_year, m_month, 1)
-        if m_month == 12:
-            m_end = date(m_year, 12, 31)
-        else:
-            m_end = date(m_year, m_month + 1, 1) - timedelta(days=1)
+    method_agg_map = {
+        row["payment_method"]: row
+        for row in collected_qs.values("payment_method").annotate(
+            count=Count("id"),
+            amount=Coalesce(Sum("amount"), Value(Decimal("0.00"))),
+        )
+    }
 
-        m_label = m_start.strftime("%b %Y")
-
-        m_invoiced = all_invoices.exclude(status="CANCELLED").filter(
-            issue_date__gte=m_start, issue_date__lte=m_end
-        ).aggregate(total=Sum("total"))["total"] or Decimal("0.00")
-
-        m_collected = all_payments.filter(
-            payment_date__gte=m_start, payment_date__lte=m_end
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-
-        months_list.append({
-            "month": m_label,
-            "year": m_year,
-            "month_num": m_month,
-            "invoiced": str(m_invoiced),
-            "collected": str(m_collected),
-        })
-
-    # 8. Top 5 Customers by invoiced amount (without join double-counting)
-    customer_ids = (
-        all_invoices.exclude(status="CANCELLED")
-        .values("customer_id")
-        .annotate(total_invoiced=Sum("total"))
-        .order_by("-total_invoiced")[:5]
+    total_collected = sum(
+        (row["amount"] for row in method_agg_map.values()),
+        Decimal("0.00"),
     )
+    total_method_amount = total_collected
 
-    top_customers = []
-    for c_entry in customer_ids:
-        cid = c_entry["customer_id"]
-        c_obj = Customer.objects.filter(id=cid, company=current_company).first()
-        if c_obj:
-            c_invoices = all_invoices.filter(customer=c_obj).exclude(status="CANCELLED")
-            c_inv_count = c_invoices.count()
-            c_total_invoiced = c_entry["total_invoiced"] or Decimal("0.00")
-            c_total_collected = all_payments.filter(invoice__customer=c_obj).aggregate(
-                total=Sum("amount")
-            )["total"] or Decimal("0.00")
-            c_outstanding = max(c_total_invoiced - c_total_collected, Decimal("0.00"))
-
-            top_customers.append({
-                "id": c_obj.id,
-                "name": c_obj.name,
-                "invoice_count": c_inv_count,
-                "total_invoiced": str(c_total_invoiced),
-                "total_collected": str(c_total_collected),
-                "outstanding": str(c_outstanding),
-            })
-
-    # 9. Payment Methods Breakdown (CASH, UPI, CARD, BANK)
     methods_breakdown = []
-    total_method_amount = collected_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-
     for method_code, method_label in Payment.PAYMENT_METHOD_CHOICES:
-        m_qs = collected_qs.filter(payment_method=method_code)
-        m_count = m_qs.count()
-        m_sum = m_qs.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        row = method_agg_map.get(method_code)
+        m_count = row["count"] if row else 0
+        m_sum = row["amount"] if row else Decimal("0.00")
         if total_method_amount > Decimal("0.00"):
             m_pct = float(round((m_sum / total_method_amount) * Decimal("100.00"), 1))
         else:
@@ -1585,30 +1575,136 @@ def api_reports_summary(request):
             "percentage": m_pct,
         })
 
-    return Response(
-        {
-            "metrics": {
-                "total_invoiced": str(total_invoiced),
-                "total_collected": str(total_collected),
-                "total_outstanding": str(total_outstanding),
-                "overdue_amount": str(total_overdue),
-                "collection_rate": collection_rate,
-            },
-            "invoice_counts": {
-                "total": total_invoices_count,
-                **status_data,
-            },
-            "monthly_trend": months_list,
-            "top_customers": top_customers,
-            "payment_methods": methods_breakdown,
-            "date_range": {
-                "preset": preset or "6m",
-                "start_date": start_date.isoformat() if start_date else None,
-                "end_date": end_date.isoformat() if end_date else None,
-            },
-        },
-        status=status.HTTP_200_OK,
+    # 4. Total Current Outstanding & Overdue Balances (1 annotated query instead of 1+N)
+    active_unpaid_invoices = (
+        all_invoices.exclude(status__in=["PAID", "CANCELLED"])
+        .annotate(
+            paid_sum=Coalesce(Sum("payments__amount"), Value(Decimal("0.00")))
+        )
+        .only("id", "total", "due_date")
     )
+    total_outstanding = Decimal("0.00")
+    total_overdue = Decimal("0.00")
+    for inv in active_unpaid_invoices:
+        inv_paid = getattr(inv, "paid_sum", None) or Decimal("0.00")
+        inv_remaining = inv.total - inv_paid
+        if inv_remaining > Decimal("0.00"):
+            total_outstanding += inv_remaining
+            if inv.due_date < today:
+                total_overdue += inv_remaining
+
+    # 5. Collection Efficiency Rate (guarded against division by zero)
+    if total_invoiced > Decimal("0.00"):
+        collection_rate = float(round((total_collected / total_invoiced) * Decimal("100.00"), 1))
+    else:
+        collection_rate = 0.0
+
+    # 6. Monthly Trend (2 grouped TruncMonth queries instead of 12)
+    month_buckets = []
+    for i in range(5, -1, -1):
+        m_year = today.year
+        m_month = today.month - i
+        while m_month <= 0:
+            m_month += 12
+            m_year -= 1
+        month_buckets.append((m_year, m_month))
+
+    first_start = date(month_buckets[0][0], month_buckets[0][1], 1)
+    last_year, last_month = month_buckets[-1]
+    if last_month == 12:
+        last_end = date(last_year, 12, 31)
+    else:
+        last_end = date(last_year, last_month + 1, 1) - timedelta(days=1)
+
+    inv_by_month = {
+        (row["month"].year, row["month"].month): row["total"]
+        for row in all_invoices.exclude(status="CANCELLED")
+        .filter(issue_date__gte=first_start, issue_date__lte=last_end)
+        .annotate(month=TruncMonth("issue_date"))
+        .values("month")
+        .annotate(total=Coalesce(Sum("total"), Value(Decimal("0.00"))))
+        if row["month"] is not None
+    }
+    pay_by_month = {
+        (row["month"].year, row["month"].month): row["total"]
+        for row in all_payments.filter(
+            payment_date__gte=first_start, payment_date__lte=last_end
+        )
+        .annotate(month=TruncMonth("payment_date"))
+        .values("month")
+        .annotate(total=Coalesce(Sum("amount"), Value(Decimal("0.00"))))
+        if row["month"] is not None
+    }
+
+    months_list = []
+    for m_year, m_month in month_buckets:
+        m_start = date(m_year, m_month, 1)
+        months_list.append({
+            "month": m_start.strftime("%b %Y"),
+            "year": m_year,
+            "month_num": m_month,
+            "invoiced": str(inv_by_month.get((m_year, m_month), Decimal("0.00"))),
+            "collected": str(pay_by_month.get((m_year, m_month), Decimal("0.00"))),
+        })
+
+    # 7. Top 5 Customers (2 grouped queries instead of 16)
+    top_rows = list(
+        all_invoices.exclude(status="CANCELLED")
+        .values("customer_id", "customer__name")
+        .annotate(
+            invoice_count=Count("id"),
+            total_invoiced=Coalesce(Sum("total"), Value(Decimal("0.00"))),
+        )
+        .order_by("-total_invoiced")[:5]
+    )
+    top_cids = [r["customer_id"] for r in top_rows]
+    collected_by_cust = {}
+    if top_cids:
+        collected_by_cust = dict(
+            all_payments.filter(invoice__customer_id__in=top_cids)
+            .values("invoice__customer_id")
+            .annotate(total=Coalesce(Sum("amount"), Value(Decimal("0.00"))))
+            .values_list("invoice__customer_id", "total")
+        )
+
+    top_customers = []
+    for r in top_rows:
+        cid = r["customer_id"]
+        c_total_invoiced = r["total_invoiced"] or Decimal("0.00")
+        c_total_collected = collected_by_cust.get(cid, Decimal("0.00"))
+        c_outstanding = max(c_total_invoiced - c_total_collected, Decimal("0.00"))
+        top_customers.append({
+            "id": cid,
+            "name": r["customer__name"],
+            "invoice_count": r["invoice_count"],
+            "total_invoiced": str(c_total_invoiced),
+            "total_collected": str(c_total_collected),
+            "outstanding": str(c_outstanding),
+        })
+
+    payload = {
+        "metrics": {
+            "total_invoiced": str(total_invoiced),
+            "total_collected": str(total_collected),
+            "total_outstanding": str(total_outstanding),
+            "overdue_amount": str(total_overdue),
+            "collection_rate": collection_rate,
+        },
+        "invoice_counts": {
+            "total": total_invoices_count,
+            **status_data,
+        },
+        "monthly_trend": months_list,
+        "top_customers": top_customers,
+        "payment_methods": methods_breakdown,
+        "date_range": {
+            "preset": preset or "6m",
+            "start_date": start_date.isoformat() if start_date else None,
+            "end_date": end_date.isoformat() if end_date else None,
+        },
+    }
+    cache.set(report_cache_key, payload, timeout=CACHE_TTL_SECONDS)
+    return Response(payload, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
@@ -1831,12 +1927,12 @@ def api_v2_transactions_list(request):
     status_filter = (request.GET.get("status") or "ALL").strip().upper()
     base_qs = BankTransaction.objects.filter(company=current_company)
 
-    counts = {
-        "all": base_qs.count(),
-        "suggested": base_qs.filter(status="SUGGESTED").count(),
-        "unmatched": base_qs.filter(status="UNMATCHED").count(),
-        "reconciled": base_qs.filter(status="RECONCILED").count(),
-    }
+    counts = base_qs.aggregate(
+        all=Count("id"),
+        suggested=Count("id", filter=Q(status="SUGGESTED")),
+        unmatched=Count("id", filter=Q(status="UNMATCHED")),
+        reconciled=Count("id", filter=Q(status="RECONCILED")),
+    )
 
     qs = (
         base_qs.select_related("ingestion_job")

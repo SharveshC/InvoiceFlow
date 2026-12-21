@@ -431,3 +431,99 @@ class ReconciliationApiAndSecurityTests(TestCase):
         self.assertEqual(poll.data["status"], "COMPLETED")
         self.assertEqual(poll.data["duplicates_skipped"], 2)
         self.assertEqual(poll.data["processed_rows"], 18)
+
+
+class PerformanceAndQueryCountTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.user = User.objects.create_user(
+            username="perf@company.com", email="perf@company.com", password="Password123!"
+        )
+        self.company = Company.objects.create(
+            name="Perf Co", email="perf@company.com", phone="9000000099", address="BLR"
+        )
+        Membership.objects.create(user=self.user, company=self.company, role="OWNER")
+
+        self.customer = Customer.objects.create(
+            company=self.company,
+            name="Speed Client",
+            email="speed@client.in",
+            phone="9000000088",
+            address="Chennai",
+        )
+        self.client_api = APIClient()
+        self.client_api.force_authenticate(user=self.user)
+        session = self.client_api.session
+        session["current_company_id"] = self.company.id
+        session.save()
+
+        for i in range(6):
+            Invoice.objects.create(
+                company=self.company,
+                customer=self.customer,
+                invoice_number=f"INV-PERF-{i}",
+                issue_date=date.today(),
+                due_date=date.today(),
+                status="SENT",
+                total=Decimal("1000.00"),
+            )
+
+    def test_invoices_list_constant_queries_no_n_plus_1(self):
+        # 1 membership + 1 session + 1 overdue update + 1 invoice list (with annotated paid) + 1 prefetch items
+        with self.assertNumQueries(5):
+            resp = self.client_api.get("/api/invoices/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data), 6)
+
+    def test_reports_summary_constant_queries_and_cache_invalidation(self):
+        from django.core.cache import cache
+        from .api_views import invalidate_company_cache
+
+        cache.clear()
+        # Cold cache: 1 membership + 1 session + 7 grouped/annotated report queries = 9 queries
+        with self.assertNumQueries(9):
+            resp1 = self.client_api.get("/api/reports/summary/")
+        self.assertEqual(resp1.status_code, 200)
+        self.assertEqual(resp1.data["metrics"]["total_invoiced"], "6000.00")
+
+        # Warm cache: only 1 membership + 1 session query (0 report/invoice/payment queries)
+        with self.assertNumQueries(2):
+            resp2 = self.client_api.get("/api/reports/summary/")
+        self.assertEqual(resp2.status_code, 200)
+        self.assertEqual(resp2.data["metrics"]["total_invoiced"], "6000.00")
+
+        # Create another invoice & invalidate -> fresh total returned
+        Invoice.objects.create(
+            company=self.company,
+            customer=self.customer,
+            invoice_number="INV-PERF-NEW",
+            issue_date=date.today(),
+            due_date=date.today(),
+            status="SENT",
+            total=Decimal("2500.00"),
+        )
+        invalidate_company_cache(self.company.id)
+        resp3 = self.client_api.get("/api/reports/summary/")
+        self.assertEqual(resp3.data["metrics"]["total_invoiced"], "8500.00")
+
+    def test_v2_transactions_constant_queries(self):
+        job = IngestionJob.objects.create(company=self.company, file_name="perf.csv")
+        for i in range(5):
+            BankTransaction.objects.create(
+                company=self.company,
+                ingestion_job=job,
+                transaction_date=date.today(),
+                narration=f"NEFT SPEED {i}",
+                utr_number=f"UTRPERF000{i}",
+                amount=Decimal("1000.00"),
+                transaction_type="CREDIT",
+                row_hash=f"perf_hash_{i}",
+                status="UNMATCHED",
+            )
+        # Constant queries: membership + session + conditional counts agg + paginated count + open invoices + tx list + prefetch matches
+        with self.assertNumQueries(7):
+            resp = self.client_api.get("/api/v2/transactions/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data["transactions"]), 5)

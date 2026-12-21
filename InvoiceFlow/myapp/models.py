@@ -74,6 +74,8 @@ class Customer(models.Model):
                 name="customer_name_trgm_idx",
                 opclasses=["gin_trgm_ops"],
             ),
+            models.Index(fields=["company", "-created_at"], name="cust_co_created_idx"),
+            models.Index(fields=["company", "name"], name="cust_co_name_idx"),
         ]
 
     def __str__(self):
@@ -97,7 +99,13 @@ class Product(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     updated_at = models.DateTimeField(auto_now=True)
-    
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["company", "-created_at"], name="prod_co_created_idx"),
+            models.Index(fields=["company", "name"], name="prod_co_name_idx"),
+        ]
+
     def __str__(self):
         return self.name
 
@@ -149,6 +157,12 @@ class Invoice(models.Model):
                 name="unique_invoice_number_per_company",
             )
         ]
+        indexes = [
+            models.Index(fields=["company", "status", "-created_at"], name="inv_co_status_created_idx"),
+            models.Index(fields=["company", "due_date"], name="inv_co_due_date_idx"),
+            models.Index(fields=["company", "issue_date"], name="inv_co_issue_date_idx"),
+            models.Index(fields=["company", "-created_at"], name="inv_co_created_idx"),
+        ]
 
     def __str__(self):
         return self.invoice_number
@@ -193,11 +207,16 @@ class Payment(models.Model):
 
     payment_method = models.CharField(max_length=20, choices=PAYMENT_METHOD_CHOICES)
 
-    payment_date = models.DateField()
+    payment_date = models.DateField(db_index=True)
 
     notes = models.TextField(blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["invoice", "-payment_date"], name="pay_inv_date_idx"),
+        ]
 
     def __str__(self):
         return f"{self.invoice.invoice_number} - ₹{self.amount}"
@@ -226,6 +245,10 @@ class IngestionJob(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["company", "-created_at"], name="job_co_created_idx"),
+            models.Index(fields=["company", "status"], name="job_co_status_idx"),
+        ]
 
     def __str__(self):
         return f"{self.company.name} - {self.file_name} ({self.status})"
@@ -268,6 +291,8 @@ class BankTransaction(models.Model):
                 name="banktx_narration_trgm_idx",
                 opclasses=["gin_trgm_ops"],
             ),
+            models.Index(fields=["company", "status", "-transaction_date"], name="btx_co_status_date_idx"),
+            models.Index(fields=["company", "-transaction_date"], name="btx_co_date_idx"),
         ]
 
     def __str__(self):
@@ -318,6 +343,10 @@ class ReconciliationMatch(models.Model):
 
     class Meta:
         ordering = ["-confidence_score", "-created_at"]
+        indexes = [
+            models.Index(fields=["company", "status"], name="match_co_status_idx"),
+            models.Index(fields=["bank_transaction", "status"], name="match_btx_status_idx"),
+        ]
 
     def __str__(self):
         return f"{self.match_type} ({self.confidence_score}) -> {self.invoice.invoice_number}"
@@ -345,6 +374,9 @@ class AuditLog(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["company", "-created_at"], name="audit_co_created_idx"),
+        ]
 
     def save(self, *args, **kwargs):
         if self.pk is not None:

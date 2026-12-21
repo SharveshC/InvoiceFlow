@@ -197,11 +197,48 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
     setError('');
     setSuccess('');
     setActionLoading(true);
+
+    // Optimistic UI snapshot for rollback on failure
+    const prevTransactions = transactions;
+    const prevCounts = counts;
+    const targetTx = transactions.find((t) =>
+      (t.matches || []).some((m) => m.id === matchId)
+    );
+
+    if (targetTx) {
+      setTransactions((curr) =>
+        curr.map((tx) =>
+          tx.id !== targetTx.id
+            ? tx
+            : {
+                ...tx,
+                status: 'RECONCILED',
+                matches: (tx.matches || []).map((m) =>
+                  m.id === matchId
+                    ? { ...m, status: 'APPROVED' }
+                    : m.status === 'SUGGESTED'
+                    ? { ...m, status: 'REJECTED' }
+                    : m
+                ),
+              }
+        )
+      );
+      if (targetTx.status === 'SUGGESTED') {
+        setCounts((c) => ({
+          ...c,
+          suggested: Math.max(0, c.suggested - 1),
+          reconciled: c.reconciled + 1,
+        }));
+      }
+    }
+
     try {
       const res = await approveReconciliationMatch(matchId);
       setSuccess(res.message || 'Match approved and payment recorded.');
       await fetchWorkbenchData(statusFilter, page);
     } catch (err) {
+      setTransactions(prevTransactions);
+      setCounts(prevCounts);
       setError(err.message || 'Failed to approve match.');
     } finally {
       setActionLoading(false);
@@ -212,11 +249,47 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
     setError('');
     setSuccess('');
     setActionLoading(true);
+
+    // Optimistic UI snapshot for rollback on failure
+    const prevTransactions = transactions;
+    const prevCounts = counts;
+    const targetTx = transactions.find((t) =>
+      (t.matches || []).some((m) => m.id === matchId)
+    );
+
+    if (targetTx) {
+      const updatedMatches = (targetTx.matches || []).map((m) =>
+        m.id === matchId ? { ...m, status: 'REJECTED' } : m
+      );
+      const stillSuggested = updatedMatches.some((m) => m.status === 'SUGGESTED');
+      const nextStatus =
+        targetTx.status !== 'RECONCILED' && !stillSuggested
+          ? 'UNMATCHED'
+          : targetTx.status;
+
+      setTransactions((curr) =>
+        curr.map((tx) =>
+          tx.id !== targetTx.id
+            ? tx
+            : { ...tx, status: nextStatus, matches: updatedMatches }
+        )
+      );
+      if (targetTx.status === 'SUGGESTED' && nextStatus === 'UNMATCHED') {
+        setCounts((c) => ({
+          ...c,
+          suggested: Math.max(0, c.suggested - 1),
+          unmatched: c.unmatched + 1,
+        }));
+      }
+    }
+
     try {
       const res = await rejectReconciliationMatch(matchId);
       setSuccess(res.message || 'Match rejected.');
       await fetchWorkbenchData(statusFilter, page);
     } catch (err) {
+      setTransactions(prevTransactions);
+      setCounts(prevCounts);
       setError(err.message || 'Failed to reject match.');
     } finally {
       setActionLoading(false);

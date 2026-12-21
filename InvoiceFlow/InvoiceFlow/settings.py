@@ -59,6 +59,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -97,6 +98,7 @@ IS_TESTING = "test" in sys.argv
 
 # Database configuration
 # Supports Supabase DATABASE_URL (via IPv4 Session Pooler) or local DB_* settings
+CONN_MAX_AGE = int(os.getenv("CONN_MAX_AGE", "60"))
 database_url = os.getenv("DATABASE_URL")
 if database_url and not IS_TESTING:
     try:
@@ -104,7 +106,7 @@ if database_url and not IS_TESTING:
         DATABASES = {
             "default": dj_database_url.config(
                 default=database_url,
-                conn_max_age=600,
+                conn_max_age=CONN_MAX_AGE,
                 ssl_require=True,
                 conn_health_checks=True,
             )
@@ -124,7 +126,8 @@ if database_url and not IS_TESTING:
                 "PASSWORD": unquote(parsed.password) if parsed.password else "",
                 "HOST": parsed.hostname or "",
                 "PORT": str(parsed.port) if parsed.port else "5432",
-                "CONN_MAX_AGE": 600,
+                "CONN_MAX_AGE": CONN_MAX_AGE,
+                "CONN_HEALTH_CHECKS": True,
                 "OPTIONS": {
                     "sslmode": ssl_mode,
                     "connect_timeout": 10,
@@ -140,6 +143,8 @@ else:
             "PASSWORD": os.getenv("DB_PASSWORD"),
             "HOST": os.getenv("DB_HOST"),
             "PORT": os.getenv("DB_PORT"),
+            "CONN_MAX_AGE": 0 if IS_TESTING else CONN_MAX_AGE,
+            "CONN_HEALTH_CHECKS": not IS_TESTING,
             "OPTIONS": {
                 "connect_timeout": 10,
             },
@@ -199,6 +204,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 25,
 }
 
 
@@ -290,3 +297,23 @@ if _eager_env is not None:
 else:
     CELERY_TASK_ALWAYS_EAGER = IS_TESTING or not bool(REDIS_URL)
 CELERY_TASK_EAGER_PROPAGATES = True
+
+# ==============================================================================
+# CACHE CONFIGURATION (Redis in production when REDIS_URL is set, else LocMemCache)
+# ==============================================================================
+if REDIS_URL and not IS_TESTING:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "TIMEOUT": 300,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "invoiceflow-default-cache",
+            "TIMEOUT": 300,
+        }
+    }

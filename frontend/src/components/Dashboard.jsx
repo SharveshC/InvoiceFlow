@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { createCompany, switchCompany } from '../services/api';
-import Customers from './Customers';
-import Products from './Products';
-import Invoices from './Invoices';
-import Payments from './Payments';
-import Reports from './Reports';
-import Reconciliation from './Reconciliation';
+
+const Customers = lazy(() => import('./Customers'));
+const Products = lazy(() => import('./Products'));
+const Invoices = lazy(() => import('./Invoices'));
+const Payments = lazy(() => import('./Payments'));
+const Reports = lazy(() => import('./Reports'));
+const Reconciliation = lazy(() => import('./Reconciliation'));
 
 function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onLogout }) {
   const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'clients' | 'products' | 'invoices' | 'payments' | 'reports'
@@ -203,6 +204,13 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
 
       {/* Main Content */}
       <main>
+        <Suspense
+          fallback={
+            <div className="card empty-state-box">
+              <p>Loading module...</p>
+            </div>
+          }
+        >
         {activeTab === 'clients' ? (
           <Customers
             currentCompany={currentCompany}
@@ -571,6 +579,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
             </section>
           </>
         )}
+        </Suspense>
       </main>
     </div>
   );

@@ -71,30 +71,34 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
     }
   }, [currentCompany, search, statusFilter]);
 
-  // Load Invoices when company, search, or status filter changes
+  // Load Invoices when company, search, or status filter changes (debounced 300ms on search)
   useEffect(() => {
     let ignore = false;
     if (!currentCompany) return;
 
-    getInvoices(search, statusFilter)
-      .then((data) => {
-        if (!ignore) {
-          setInvoices(data);
-        }
-      })
-      .catch((err) => {
-        if (!ignore) {
-          setError(err.message || 'Failed to load invoices.');
-        }
-      })
-      .finally(() => {
-        if (!ignore) {
-          setLoading(false);
-        }
-      });
+    const delay = search ? 300 : 0;
+    const timer = setTimeout(() => {
+      getInvoices(search, statusFilter)
+        .then((data) => {
+          if (!ignore) {
+            setInvoices(data);
+          }
+        })
+        .catch((err) => {
+          if (!ignore) {
+            setError(err.message || 'Failed to load invoices.');
+          }
+        })
+        .finally(() => {
+          if (!ignore) {
+            setLoading(false);
+          }
+        });
+    }, delay);
 
     return () => {
       ignore = true;
+      clearTimeout(timer);
     };
   }, [currentCompany, search, statusFilter]);
 
@@ -379,6 +383,21 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
     setError('');
     setSuccess('');
     setCancelling(true);
+
+    // Snapshot for rollback on failure (Optimistic UI)
+    const prevInvoices = invoices;
+    const prevDetails = detailsData;
+
+    setInvoices((curr) =>
+      curr.map((inv) => (inv.id === invId ? { ...inv, status: 'CANCELLED' } : inv))
+    );
+    if (viewMode === 'details' && detailsData?.invoice?.id === invId) {
+      setDetailsData((curr) => ({
+        ...curr,
+        invoice: { ...curr.invoice, status: 'CANCELLED' },
+      }));
+    }
+
     try {
       await cancelInvoice(invId);
       setSuccess('Invoice cancelled successfully.');
@@ -389,6 +408,8 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
         fetchInvoices();
       }
     } catch (err) {
+      setInvoices(prevInvoices);
+      setDetailsData(prevDetails);
       setError(err.message || 'Failed to cancel invoice.');
     } finally {
       setCancelling(false);
