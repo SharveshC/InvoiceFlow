@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { loginUser } from '../services/api';
+import { CopyButton, StatusButton } from './MotionPrimitives';
 
 const DEMO_EMAIL = 'demo@invoiceflow.com';
 const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -129,9 +130,15 @@ function Login({ onLoginSuccess, onSwitchToSignup }) {
           </div>
         </div>
 
-        <button type="submit" className="btn-primary btn-full" disabled={loading}>
-          {loading ? 'Signing in...' : 'Sign In'}
-        </button>
+        <StatusButton
+          type="submit"
+          className="btn-primary btn-full"
+          disabled={loading}
+          status={loading ? 'loading' : error ? 'error' : 'idle'}
+          loadingText="Signing in..."
+        >
+          Sign In
+        </StatusButton>
       </form>
 
       <div className="demo-section">
@@ -144,8 +151,9 @@ function Login({ onLoginSuccess, onSwitchToSignup }) {
         >
           Try Demo Account
         </button>
-        <p className="demo-credentials">
-          Demo: demo@invoiceflow.com / demo123
+        <p className="demo-credentials demo-credentials-row">
+          <span>Demo: demo@invoiceflow.com / demo123</span>
+          <CopyButton value={DEMO_EMAIL} label="Copy demo email" />
         </p>
       </div>
 

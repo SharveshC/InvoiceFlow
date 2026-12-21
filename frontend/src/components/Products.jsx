@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getProducts,
   createProduct,
@@ -6,6 +6,8 @@ import {
   deleteProduct,
 } from '../services/api';
 import CompanyRequiredState from './CompanyRequiredState';
+import { HoldToConfirmButton, LiquidPinButton, SkeletonRows } from './MotionPrimitives';
+import { useGlobalShortcuts, usePinnedIds, useToast } from '../utils/motion';
 
 function Products({ currentCompany, onNavigateToCreateCompany }) {
   const [products, setProducts] = useState([]);
@@ -23,6 +25,16 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
   const [tax, setTax] = useState('');
   const [formLoading, setFormLoading] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const searchInputRef = useRef(null);
+  const { isPinned, togglePin } = usePinnedIds(currentCompany?.id, 'products');
+  const { addToast } = useToast();
+
+  useGlobalShortcuts({
+    onSearch: () => searchInputRef.current?.focus(),
+    onEscape: () => {
+      if (showForm) handleCloseForm();
+    },
+  });
 
   // Fetch products helper
   const fetchProducts = useCallback(async (searchQuery = '') => {
@@ -139,19 +151,20 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
   };
 
   const handleDeleteProduct = async (prod) => {
-    const confirmed = window.confirm(`Are you sure you want to delete product "${prod.name}"?`);
-    if (!confirmed) return;
-
     setError('');
     setSuccess('');
     setDeletingId(prod.id);
 
     try {
       await deleteProduct(prod.id);
-      setSuccess(`Product "${prod.name}" deleted successfully.`);
+      const msg = `Product "${prod.name}" deleted successfully.`;
+      setSuccess(msg);
+      addToast(msg, 'success');
       fetchProducts(search);
     } catch (err) {
-      setError(err.message || 'Failed to delete product.');
+      const msg = err.message || 'Failed to delete product.';
+      setError(msg);
+      addToast(msg, 'error');
     } finally {
       setDeletingId(null);
     }
@@ -216,20 +229,24 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
       {/* Search Input Bar */}
       <div className="search-bar-wrap">
         <input
+          ref={searchInputRef}
           type="text"
           className="search-input"
           placeholder="Search products by name or description..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        {search && (
+        {search ? (
           <button
             type="button"
-            className="search-clear"
+            className="search-clear-btn"
+            aria-label="Clear search"
             onClick={() => setSearch('')}
           >
-            Clear
+            ×
           </button>
+        ) : (
+          <kbd className="search-kbd-hint" aria-hidden="true">/</kbd>
         )}
       </div>
 
@@ -340,7 +357,9 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
 
       {/* Products Data Table / List */}
       {loading ? (
-        <div className="loading-spinner">Loading products...</div>
+        <div className="card" style={{ padding: '20px' }}>
+          <SkeletonRows rows={5} height={44} />
+        </div>
       ) : products.length === 0 ? (
         <div className="card empty-state-box">
           {search ? (
@@ -386,7 +405,14 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
               {products.map((prod) => (
                 <tr key={prod.id}>
                   <td>
-                    <span className="customer-name-cell">{prod.name}</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <LiquidPinButton
+                        pinned={isPinned(prod.id)}
+                        onToggle={() => togglePin(prod.id)}
+                        label={prod.name}
+                      />
+                      <span className="customer-name-cell">{prod.name}</span>
+                    </span>
                   </td>
                   <td className="address-cell" title={prod.description || '—'}>
                     {prod.description || <span className="text-muted-dash">—</span>}
@@ -416,14 +442,16 @@ function Products({ currentCompany, onNavigateToCreateCompany }) {
                     >
                       Edit
                     </button>
-                    <button
-                      type="button"
+                    <HoldToConfirmButton
                       className="btn-danger-outline"
-                      onClick={() => handleDeleteProduct(prod)}
+                      onConfirm={() => handleDeleteProduct(prod)}
                       disabled={deletingId === prod.id}
+                      holdingLabel="Hold..."
+                      ariaLabel={`Hold to delete product ${prod.name}`}
+                      title="Hold to delete product"
                     >
                       {deletingId === prod.id ? '...' : 'Delete'}
-                    </button>
+                    </HoldToConfirmButton>
                   </td>
                 </tr>
               ))}

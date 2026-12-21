@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getPayments,
   recordPayment,
   getInvoices,
 } from '../services/api';
 import CompanyRequiredState from './CompanyRequiredState';
+import { SkeletonRows, TiltCard } from './MotionPrimitives';
+import { getTriggerOriginVars, useCountUp, useGlobalShortcuts } from '../utils/motion';
 
 function Payments({ currentCompany, onNavigateToCreateCompany }) {
   // Payments list & stats
@@ -34,6 +36,20 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
 
   // Read-only Payment Details View
   const [viewingPayment, setViewingPayment] = useState(null);
+  const [modalOrigin, setModalOrigin] = useState({ '--origin-x': '50%', '--origin-y': '50%' });
+  const searchInputRef = useRef(null);
+
+  const animatedTotalReceived = useCountUp(parseFloat(stats.total_received) || 0, 400);
+  const animatedThisMonth = useCountUp(parseFloat(stats.this_month) || 0, 400);
+  const animatedPaymentCount = useCountUp(Number(stats.payment_count) || 0, 350);
+
+  useGlobalShortcuts({
+    onSearch: () => searchInputRef.current?.focus(),
+    onEscape: () => {
+      if (viewingPayment) setViewingPayment(null);
+      else if (showRecordModal && !formLoading) setShowRecordModal(false);
+    },
+  });
 
   // Currency Formatter
   const formatCurrency = (val) => {
@@ -211,23 +227,23 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
     <div className="payments-management-container">
       {/* Active Company Payment Metrics */}
       <section className="stats-grid">
-        <div className="stat-card">
+        <TiltCard className="stat-card">
           <span className="stat-card-label">Total Received</span>
-          <span className="stat-card-value">{formatCurrency(stats.total_received)}</span>
+          <span className="stat-card-value">{formatCurrency(animatedTotalReceived)}</span>
           <span className="stat-card-subtext">Lifetime revenue collected</span>
-        </div>
+        </TiltCard>
 
-        <div className="stat-card">
+        <TiltCard className="stat-card">
           <span className="stat-card-label">This Month</span>
-          <span className="stat-card-value">{formatCurrency(stats.this_month)}</span>
+          <span className="stat-card-value">{formatCurrency(animatedThisMonth)}</span>
           <span className="stat-card-subtext">Received in current calendar month</span>
-        </div>
+        </TiltCard>
 
-        <div className="stat-card">
+        <TiltCard className="stat-card">
           <span className="stat-card-label">Total Transactions</span>
-          <span className="stat-card-value">{stats.payment_count}</span>
+          <span className="stat-card-value">{Math.round(animatedPaymentCount)}</span>
           <span className="stat-card-subtext">Completed payment entries</span>
-        </div>
+        </TiltCard>
       </section>
 
       {/* Main Payments Card */}
@@ -244,7 +260,10 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
           <button
             type="button"
             className="btn-primary"
-            onClick={handleOpenRecordModal}
+            onClick={(e) => {
+              setModalOrigin(getTriggerOriginVars(e));
+              handleOpenRecordModal();
+            }}
           >
             + Record Payment
           </button>
@@ -282,12 +301,25 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
           <div className="payments-search-wrapper">
             <span className="payments-search-icon">🔍</span>
             <input
+              ref={searchInputRef}
               type="text"
               placeholder="Search by invoice # or customer..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="payments-search-input"
             />
+            {search ? (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Clear search"
+                onClick={() => setSearch('')}
+              >
+                ×
+              </button>
+            ) : (
+              <kbd className="search-kbd-hint" aria-hidden="true">/</kbd>
+            )}
           </div>
 
           <div className="payments-filter-group">
@@ -307,8 +339,8 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
 
         {/* Payments Table */}
         {loading ? (
-          <div className="empty-state-box">
-            <p>Loading payments...</p>
+          <div style={{ padding: '16px 0' }}>
+            <SkeletonRows rows={5} height={44} />
           </div>
         ) : payments.length === 0 ? (
           <div className="empty-state-box">
@@ -354,7 +386,10 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
                       <button
                         type="button"
                         className="btn-table-action"
-                        onClick={() => setViewingPayment(p)}
+                        onClick={(e) => {
+                          setModalOrigin(getTriggerOriginVars(e));
+                          setViewingPayment(p);
+                        }}
                         title="View Payment Audit Details"
                       >
                         View Details
@@ -378,7 +413,7 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
             }
           }}
         >
-          <div className="modal-container" style={{ maxWidth: '540px' }}>
+          <div className="modal-container" style={{ maxWidth: '540px', ...modalOrigin }}>
             <div className="modal-header">
               <div>
                 <h3 className="card-title" style={{ fontSize: '17px', margin: 0 }}>Record Payment</h3>
@@ -569,7 +604,7 @@ function Payments({ currentCompany, onNavigateToCreateCompany }) {
             }
           }}
         >
-          <div className="modal-container" style={{ maxWidth: '480px' }}>
+          <div className="modal-container" style={{ maxWidth: '480px', ...modalOrigin }}>
             <div className="modal-header">
               <div>
                 <h3 className="card-title" style={{ fontSize: '17px', margin: 0 }}>Payment #{viewingPayment.id}</h3>

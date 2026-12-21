@@ -4,6 +4,7 @@ import { getCurrentUser, getCsrfToken, logoutUser, setOnAuthFailure } from './se
 import Login from './components/Login';
 import Signup from './components/Signup';
 import Dashboard from './components/Dashboard';
+import { ToastProvider } from './components/MotionPrimitives';
 
 const TAB_SESSION_KEY = 'invoiceflow_tab_session';
 const TAB_UNLOAD_KEY = 'invoiceflow_tab_unloaded_at';
@@ -238,47 +239,51 @@ function App() {
   // Authenticated view renders the full Dashboard
   if (view === 'authenticated' && user) {
     return (
-      <div className="app-shell">
-        <Dashboard
-          user={user}
-          currentCompany={currentCompany}
-          companies={companies}
-          onCompanyUpdated={handleCompanyUpdated}
-          onLogout={handleLogout}
-        />
-      </div>
+      <ToastProvider>
+        <div className="app-shell">
+          <Dashboard
+            user={user}
+            currentCompany={currentCompany}
+            companies={companies}
+            onCompanyUpdated={handleCompanyUpdated}
+            onLogout={handleLogout}
+          />
+        </div>
+      </ToastProvider>
     );
   }
 
   // Unauthenticated view renders Login or Signup
   return (
-    <div className="app-shell">
-      <div className="auth-container">
-        <header className="auth-header">
-          <span className="brand-badge">InvoiceFlow</span>
-          <h1 className="auth-title">
-            {view === 'signup' ? 'Create an account' : 'Welcome back'}
-          </h1>
-          <p className="auth-subtitle">
-            {view === 'signup'
-              ? 'Get started with your invoicing workspace'
-              : 'Enter your credentials to access your workspace'}
-          </p>
-        </header>
+    <ToastProvider>
+      <div className="app-shell">
+        <div className="auth-container">
+          <header className="auth-header">
+            <span className="brand-badge">InvoiceFlow</span>
+            <h1 className="auth-title">
+              {view === 'signup' ? 'Create an account' : 'Welcome back'}
+            </h1>
+            <p className="auth-subtitle">
+              {view === 'signup'
+                ? 'Get started with your invoicing workspace'
+                : 'Enter your credentials to access your workspace'}
+            </p>
+          </header>
 
-        {view === 'signup' ? (
-          <Signup
-            onSignupSuccess={handleSignupSuccess}
-            onSwitchToLogin={() => setView('login')}
-          />
-        ) : (
-          <Login
-            onLoginSuccess={handleLoginSuccess}
-            onSwitchToSignup={() => setView('signup')}
-          />
-        )}
+          {view === 'signup' ? (
+            <Signup
+              onSignupSuccess={handleSignupSuccess}
+              onSwitchToLogin={() => setView('login')}
+            />
+          ) : (
+            <Login
+              onLoginSuccess={handleLoginSuccess}
+              onSwitchToSignup={() => setView('signup')}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </ToastProvider>
   );
 }
 

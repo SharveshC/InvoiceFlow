@@ -4,6 +4,8 @@ import {
   downloadFinancialReportPdf,
 } from '../services/api';
 import CompanyRequiredState from './CompanyRequiredState';
+import { SkeletonRows, StatusButton, TabPillContainer, TiltCard } from './MotionPrimitives';
+import { useCountUp } from '../utils/motion';
 
 function Reports({ currentCompany, onNavigateToCreateCompany }) {
   // Report data state
@@ -205,14 +207,16 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </p>
           </div>
 
-          <button
+          <StatusButton
             type="button"
             className="btn-secondary"
             onClick={handleExportPdf}
-            disabled={pdfLoading || loading}
+            disabled={loading}
+            status={pdfLoading ? 'loading' : 'idle'}
+            loadingText="Generating PDF..."
           >
-            {pdfLoading ? 'Generating PDF...' : '⬇ Export PDF Report'}
-          </button>
+            ⬇ Export PDF Report
+          </StatusButton>
         </div>
 
         {/* Global Error Banner */}
@@ -231,9 +235,17 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
 
         {/* Date Filter Bar */}
         <div className="reports-filter-bar" style={{ marginTop: '20px' }}>
-          <div className="preset-pills-group">
+          <TabPillContainer
+            activeKey={isCustom ? 'custom' : preset}
+            className="preset-pills-group"
+            role="tablist"
+            ariaLabel="Date range presets"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={preset === '30d' && !isCustom}
+              data-active={preset === '30d' && !isCustom}
               className={`filter-pill ${preset === '30d' && !isCustom ? 'active' : ''}`}
               onClick={() => handleSelectPreset('30d')}
             >
@@ -241,6 +253,9 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={preset === 'this_month' && !isCustom}
+              data-active={preset === 'this_month' && !isCustom}
               className={`filter-pill ${preset === 'this_month' && !isCustom ? 'active' : ''}`}
               onClick={() => handleSelectPreset('this_month')}
             >
@@ -248,6 +263,9 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={preset === '6m' && !isCustom}
+              data-active={preset === '6m' && !isCustom}
               className={`filter-pill ${preset === '6m' && !isCustom ? 'active' : ''}`}
               onClick={() => handleSelectPreset('6m')}
             >
@@ -255,6 +273,9 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={preset === 'year' && !isCustom}
+              data-active={preset === 'year' && !isCustom}
               className={`filter-pill ${preset === 'year' && !isCustom ? 'active' : ''}`}
               onClick={() => handleSelectPreset('year')}
             >
@@ -262,6 +283,9 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={preset === 'all' && !isCustom}
+              data-active={preset === 'all' && !isCustom}
               className={`filter-pill ${preset === 'all' && !isCustom ? 'active' : ''}`}
               onClick={() => handleSelectPreset('all')}
             >
@@ -269,12 +293,15 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={isCustom}
+              data-active={isCustom}
               className={`filter-pill ${isCustom ? 'active' : ''}`}
               onClick={() => setIsCustom(true)}
             >
               Custom Range
             </button>
-          </div>
+          </TabPillContainer>
 
           {/* Custom Date Form */}
           {isCustom && (
@@ -303,39 +330,7 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
       </section>
 
       {/* Four Summary Metric Cards */}
-      <section className="reports-stats-grid">
-        <div className="stat-card">
-          <span className="stat-card-label">Revenue Collected</span>
-          <span className="stat-card-value" style={{ color: '#4ade80' }}>
-            {formatCurrency(metrics.total_collected)}
-          </span>
-          <span className="stat-card-subtext">Actual payments received</span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-card-label">Revenue Invoiced</span>
-          <span className="stat-card-value">
-            {formatCurrency(metrics.total_invoiced)}
-          </span>
-          <span className="stat-card-subtext">Gross billable volume (non-cancelled)</span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-card-label">Outstanding Balance</span>
-          <span className="stat-card-value">
-            {formatCurrency(metrics.total_outstanding)}
-          </span>
-          <span className="stat-card-subtext">Current active unpaid receivables</span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-card-label">Overdue Balance</span>
-          <span className="stat-card-value" style={{ color: '#f87171' }}>
-            {formatCurrency(metrics.overdue_amount)}
-          </span>
-          <span className="stat-card-subtext">Receivables past due date</span>
-        </div>
-      </section>
+      <ReportsKpiGrid metrics={metrics} formatCurrency={formatCurrency} />
 
       {/* Main Analytics Grid: 2 Columns */}
       <div className="reports-main-grid">
@@ -351,8 +346,8 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
           </div>
 
           {loading ? (
-            <div className="empty-state-box" style={{ padding: '32px' }}>
-              <p>Loading monthly trend...</p>
+            <div style={{ padding: '16px 0' }}>
+              <SkeletonRows rows={4} height={36} />
             </div>
           ) : (
             renderMonthlyChart(monthlyTrend)
@@ -510,6 +505,49 @@ function Reports({ currentCompany, onNavigateToCreateCompany }) {
         </section>
       </div>
     </div>
+  );
+}
+
+function ReportsKpiGrid({ metrics, formatCurrency }) {
+  const collected = useCountUp(parseFloat(metrics.total_collected) || 0, 420);
+  const invoiced = useCountUp(parseFloat(metrics.total_invoiced) || 0, 420);
+  const outstanding = useCountUp(parseFloat(metrics.total_outstanding) || 0, 420);
+  const overdue = useCountUp(parseFloat(metrics.overdue_amount) || 0, 420);
+
+  return (
+    <section className="reports-stats-grid">
+      <TiltCard className="stat-card">
+        <span className="stat-card-label">Revenue Collected</span>
+        <span className="stat-card-value" style={{ color: '#4ade80' }}>
+          {formatCurrency(collected)}
+        </span>
+        <span className="stat-card-subtext">Actual payments received</span>
+      </TiltCard>
+
+      <TiltCard className="stat-card">
+        <span className="stat-card-label">Revenue Invoiced</span>
+        <span className="stat-card-value">
+          {formatCurrency(invoiced)}
+        </span>
+        <span className="stat-card-subtext">Gross billable volume (non-cancelled)</span>
+      </TiltCard>
+
+      <TiltCard className="stat-card">
+        <span className="stat-card-label">Outstanding Balance</span>
+        <span className="stat-card-value">
+          {formatCurrency(outstanding)}
+        </span>
+        <span className="stat-card-subtext">Current active unpaid receivables</span>
+      </TiltCard>
+
+      <TiltCard className="stat-card">
+        <span className="stat-card-label">Overdue Balance</span>
+        <span className="stat-card-value" style={{ color: '#f87171' }}>
+          {formatCurrency(overdue)}
+        </span>
+        <span className="stat-card-subtext">Receivables past due date</span>
+      </TiltCard>
+    </section>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getInvoices,
   getInvoice,
@@ -10,6 +10,8 @@ import {
   getProducts,
 } from '../services/api';
 import CompanyRequiredState from './CompanyRequiredState';
+import { CopyButton, HoldToConfirmButton, LiquidPinButton, SkeletonRows } from './MotionPrimitives';
+import { useGlobalShortcuts, usePinnedIds, useToast } from '../utils/motion';
 
 function Invoices({ currentCompany, onNavigateToCreateCompany }) {
   // Navigation & View Mode: 'list' | 'create' | 'edit' | 'details'
@@ -43,6 +45,13 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const searchInputRef = useRef(null);
+  const { isPinned, togglePin } = usePinnedIds(currentCompany?.id, 'invoices');
+  const { addToast } = useToast();
+
+  useGlobalShortcuts({
+    onSearch: () => searchInputRef.current?.focus(),
+  });
 
   // Helper: Format today and default due date (15 days out)
   const getDefaultDates = () => {
@@ -377,9 +386,6 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
 
   // Cancel invoice action
   const handleCancel = async (invId) => {
-    const confirmed = window.confirm('Are you sure you want to cancel this invoice?');
-    if (!confirmed) return;
-
     setError('');
     setSuccess('');
     setCancelling(true);
@@ -401,6 +407,7 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
     try {
       await cancelInvoice(invId);
       setSuccess('Invoice cancelled successfully.');
+      addToast('Invoice cancelled successfully.', 'success');
       if (viewMode === 'details') {
         const updated = await getInvoice(invId);
         setDetailsData(updated);
@@ -410,7 +417,9 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
     } catch (err) {
       setInvoices(prevInvoices);
       setDetailsData(prevDetails);
-      setError(err.message || 'Failed to cancel invoice.');
+      const msg = err.message || 'Failed to cancel invoice.';
+      setError(msg);
+      addToast(msg, 'error');
     } finally {
       setCancelling(false);
     }
@@ -503,14 +512,16 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
             )}
 
             {canCancel && (
-              <button
-                type="button"
+              <HoldToConfirmButton
                 className="btn-danger-outline"
-                onClick={() => handleCancel(invoice.id)}
+                onConfirm={() => handleCancel(invoice.id)}
                 disabled={cancelling}
+                holdingLabel="Hold to Cancel..."
+                ariaLabel={`Hold to cancel invoice ${invoice.invoice_number}`}
+                title="Hold to cancel invoice"
               >
                 {cancelling ? 'Cancelling...' : 'Cancel Invoice'}
-              </button>
+              </HoldToConfirmButton>
             )}
           </div>
         </div>
@@ -1017,15 +1028,30 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
       )}
 
       {/* Filter & Search Bar */}
-      <div className="search-bar-wrap" style={{ display: 'flex', gap: '12px' }}>
-        <input
-          type="text"
-          className="search-input"
-          style={{ flex: 1 }}
-          placeholder="Search by invoice number or customer name..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+      <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px' }}>
+        <div className="search-bar-wrap" style={{ flex: 1, margin: 0 }}>
+          <input
+            ref={searchInputRef}
+            type="text"
+            className="search-input"
+            style={{ width: '100%' }}
+            placeholder="Search by invoice number or customer name..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {search ? (
+            <button
+              type="button"
+              className="search-clear-btn"
+              aria-label="Clear search"
+              onClick={() => setSearch('')}
+            >
+              ×
+            </button>
+          ) : (
+            <kbd className="search-kbd-hint" aria-hidden="true">/</kbd>
+          )}
+        </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -1042,7 +1068,9 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
 
       {/* Data Table */}
       {loading ? (
-        <div className="loading-spinner">Loading invoices...</div>
+        <div className="card" style={{ padding: '20px' }}>
+          <SkeletonRows rows={5} height={44} />
+        </div>
       ) : invoices.length === 0 ? (
         <div className="card empty-state-box">
           {search || statusFilter !== 'ALL' ? (
@@ -1095,11 +1123,22 @@ function Invoices({ currentCompany, onNavigateToCreateCompany }) {
                 return (
                   <tr key={inv.id}>
                     <td>
-                      <span
-                        className="customer-name-cell link-cell"
-                        onClick={() => handleOpenDetails(inv.id)}
-                      >
-                        {inv.invoice_number}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <LiquidPinButton
+                          pinned={isPinned(inv.id)}
+                          onToggle={() => togglePin(inv.id)}
+                          label={inv.invoice_number}
+                        />
+                        <span
+                          className="customer-name-cell link-cell"
+                          onClick={() => handleOpenDetails(inv.id)}
+                        >
+                          {inv.invoice_number}
+                        </span>
+                        <CopyButton
+                          value={inv.invoice_number}
+                          label={`Copy ${inv.invoice_number}`}
+                        />
                       </span>
                     </td>
                     <td>{inv.customer_name}</td>

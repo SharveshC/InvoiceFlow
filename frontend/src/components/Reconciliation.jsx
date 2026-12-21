@@ -10,6 +10,8 @@ import {
   rejectReconciliationMatch,
 } from '../services/api';
 import CompanyRequiredState from './CompanyRequiredState';
+import { CopyButton, SkeletonRows, StatusButton, TabPillContainer } from './MotionPrimitives';
+import { useToast } from '../utils/motion';
 
 const STATUS_FILTERS = [
   { key: 'ALL', label: 'All' },
@@ -43,6 +45,7 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
   const [manualTds, setManualTds] = useState('0.00');
 
   const fileInputRef = useRef(null);
+  const { addToast } = useToast();
 
   const formatCurrency = (val) => {
     const num = parseFloat(val) || 0;
@@ -234,12 +237,16 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
 
     try {
       const res = await approveReconciliationMatch(matchId);
-      setSuccess(res.message || 'Match approved and payment recorded.');
+      const msg = res.message || 'Match approved and payment recorded.';
+      setSuccess(msg);
+      addToast(msg, 'success');
       await fetchWorkbenchData(statusFilter, page);
     } catch (err) {
       setTransactions(prevTransactions);
       setCounts(prevCounts);
-      setError(err.message || 'Failed to approve match.');
+      const msg = err.message || 'Failed to approve match.';
+      setError(msg);
+      addToast(msg, 'error');
     } finally {
       setActionLoading(false);
     }
@@ -285,12 +292,16 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
 
     try {
       const res = await rejectReconciliationMatch(matchId);
-      setSuccess(res.message || 'Match rejected.');
+      const msg = res.message || 'Match rejected.';
+      setSuccess(msg);
+      addToast(msg, 'success');
       await fetchWorkbenchData(statusFilter, page);
     } catch (err) {
       setTransactions(prevTransactions);
       setCounts(prevCounts);
-      setError(err.message || 'Failed to reject match.');
+      const msg = err.message || 'Failed to reject match.';
+      setError(msg);
+      addToast(msg, 'error');
     } finally {
       setActionLoading(false);
     }
@@ -406,13 +417,21 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
 
       {/* Filter Tabs */}
       <div className="recon-filter-bar">
-        <div className="recon-filter-tabs">
+        <TabPillContainer
+          activeKey={statusFilter}
+          className="recon-filter-tabs"
+          role="tablist"
+          ariaLabel="Reconciliation status filters"
+        >
           {STATUS_FILTERS.map((f) => {
             const countVal = counts[f.key.toLowerCase()] ?? 0;
             return (
               <button
                 key={f.key}
                 type="button"
+                role="tab"
+                aria-selected={statusFilter === f.key}
+                data-active={statusFilter === f.key}
                 className={`recon-filter-btn ${statusFilter === f.key ? 'active' : ''}`}
                 onClick={() => {
                   setStatusFilter(f.key);
@@ -424,7 +443,7 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
               </button>
             );
           })}
-        </div>
+        </TabPillContainer>
 
         {pagination.total_pages > 1 && (
           <div className="recon-pagination">
@@ -453,8 +472,8 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
 
       {/* Split-Screen Workbench */}
       {loading ? (
-        <div className="card empty-state-box">
-          <p>Loading bank transactions...</p>
+        <div className="card" style={{ padding: '20px' }}>
+          <SkeletonRows rows={6} height={52} />
         </div>
       ) : transactions.length === 0 ? (
         <div className="card empty-state-box">
@@ -539,11 +558,19 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
                   </div>
                   <div className="recon-meta-item">
                     <span className="detail-label">UTR / Reference</span>
-                    <span className="recon-meta-value">{selectedTx.utr_number || 'None'}</span>
+                    <span className="recon-meta-value" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <span>{selectedTx.utr_number || 'None'}</span>
+                      {selectedTx.utr_number && (
+                        <CopyButton value={selectedTx.utr_number} label="Copy UTR" />
+                      )}
+                    </span>
                   </div>
                   <div className="recon-meta-item">
                     <span className="detail-label">Fingerprint (SHA-256)</span>
-                    <span className="recon-meta-mono">{selectedTx.row_hash.slice(0, 20)}...</span>
+                    <span className="recon-meta-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <span>{selectedTx.row_hash.slice(0, 20)}...</span>
+                      <CopyButton value={selectedTx.row_hash} label="Copy SHA-256 hash" />
+                    </span>
                   </div>
                 </div>
 
@@ -597,14 +624,16 @@ function Reconciliation({ currentCompany, onNavigateToCreateCompany }) {
 
                             {m.status === 'SUGGESTED' && selectedTx.status !== 'RECONCILED' ? (
                               <div className="recon-match-actions">
-                                <button
+                                <StatusButton
                                   type="button"
                                   className="btn-primary btn-small"
                                   disabled={actionLoading}
+                                  status={actionLoading ? 'loading' : 'idle'}
+                                  loadingText="Settling..."
                                   onClick={() => handleApproveMatch(m.id)}
                                 >
                                   Approve &amp; Settle
-                                </button>
+                                </StatusButton>
                                 <button
                                   type="button"
                                   className="btn-secondary btn-small"

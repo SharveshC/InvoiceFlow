@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { signupUser } from '../services/api';
+import { StatusButton } from './MotionPrimitives';
 
 const GOOGLE_EMAIL_REGEX = /^[a-z0-9._%+-]+@(gmail|googlemail)\.com$/;
 
@@ -243,9 +244,15 @@ function Signup({ onSignupSuccess, onSwitchToLogin }) {
           </div>
         </div>
 
-        <button type="submit" className="btn-primary btn-full" disabled={loading}>
-          {loading ? 'Creating account...' : 'Create Account'}
-        </button>
+        <StatusButton
+          type="submit"
+          className="btn-primary btn-full"
+          disabled={loading}
+          status={loading ? 'loading' : error ? 'error' : 'idle'}
+          loadingText="Creating account..."
+        >
+          Create Account
+        </StatusButton>
       </form>
 
       <div className="auth-footer">

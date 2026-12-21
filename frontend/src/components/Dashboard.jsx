@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { createCompany, switchCompany } from '../services/api';
+import { ModuleSkeletonFallback, TabPillContainer, TiltCard } from './MotionPrimitives';
 
 const Customers = lazy(() => import('./Customers'));
 const Products = lazy(() => import('./Products'));
@@ -123,9 +124,17 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
       </header>
 
       {/* Horizontal Navigation Tabs */}
-      <nav className="dashboard-nav">
+      <TabPillContainer
+        activeKey={activeTab}
+        className="dashboard-nav"
+        role="tablist"
+        ariaLabel="Primary navigation"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'dashboard'}
+          data-active={activeTab === 'dashboard'}
           className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
           onClick={() => setActiveTab('dashboard')}
         >
@@ -133,6 +142,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'clients'}
+          data-active={activeTab === 'clients'}
           className={`nav-item ${activeTab === 'clients' ? 'active' : ''}`}
           onClick={() => setActiveTab('clients')}
         >
@@ -140,6 +152,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'products'}
+          data-active={activeTab === 'products'}
           className={`nav-item ${activeTab === 'products' ? 'active' : ''}`}
           onClick={() => setActiveTab('products')}
         >
@@ -147,6 +162,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'invoices'}
+          data-active={activeTab === 'invoices'}
           className={`nav-item ${activeTab === 'invoices' ? 'active' : ''}`}
           onClick={() => setActiveTab('invoices')}
         >
@@ -154,6 +172,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'payments'}
+          data-active={activeTab === 'payments'}
           className={`nav-item ${activeTab === 'payments' ? 'active' : ''}`}
           onClick={() => setActiveTab('payments')}
         >
@@ -161,6 +182,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'reports'}
+          data-active={activeTab === 'reports'}
           className={`nav-item ${activeTab === 'reports' ? 'active' : ''}`}
           onClick={() => setActiveTab('reports')}
         >
@@ -168,12 +192,15 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'reconciliation'}
+          data-active={activeTab === 'reconciliation'}
           className={`nav-item ${activeTab === 'reconciliation' ? 'active' : ''}`}
           onClick={() => setActiveTab('reconciliation')}
         >
           Reconciliation
         </button>
-      </nav>
+      </TabPillContainer>
 
       {/* Status Alerts */}
       {formSuccess && (
@@ -204,13 +231,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
 
       {/* Main Content */}
       <main>
-        <Suspense
-          fallback={
-            <div className="card empty-state-box">
-              <p>Loading module...</p>
-            </div>
-          }
-        >
+        <Suspense fallback={<ModuleSkeletonFallback />}>
         {activeTab === 'clients' ? (
           <Customers
             currentCompany={currentCompany}
@@ -522,7 +543,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
 
             {/* Quick Module Launchers */}
             <section className="modules-grid">
-              <div
+              <TiltCard
                 className="module-card clickable-module"
                 onClick={() => setActiveTab('clients')}
               >
@@ -531,9 +552,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                   <p>Manage customer profiles, billing addresses, and GST numbers.</p>
                 </div>
                 <span className="module-action-link">Open Clients &rarr;</span>
-              </div>
+              </TiltCard>
 
-              <div
+              <TiltCard
                 className="module-card clickable-module"
                 onClick={() => setActiveTab('products')}
               >
@@ -542,9 +563,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                   <p>Catalog items, tax rates, standard pricing, and descriptions.</p>
                 </div>
                 <span className="module-action-link">Open Products &rarr;</span>
-              </div>
+              </TiltCard>
 
-              <div
+              <TiltCard
                 className="module-card clickable-module"
                 onClick={() => setActiveTab('invoices')}
               >
@@ -553,9 +574,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                   <p>Draft, dispatch, and export professional PDF invoices.</p>
                 </div>
                 <span className="module-action-link">Open Invoices &rarr;</span>
-              </div>
+              </TiltCard>
 
-              <div
+              <TiltCard
                 className="module-card clickable-module"
                 onClick={() => setActiveTab('payments')}
               >
@@ -564,9 +585,9 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                   <p>Record transactions, payment methods, and revenue flow.</p>
                 </div>
                 <span className="module-action-link">Open Payments &rarr;</span>
-              </div>
+              </TiltCard>
 
-              <div
+              <TiltCard
                 className="module-card clickable-module"
                 onClick={() => setActiveTab('reports')}
               >
@@ -575,7 +596,7 @@ function Dashboard({ user, currentCompany, companies = [], onCompanyUpdated, onL
                   <p>Financial summaries, revenue trends, and audit exports.</p>
                 </div>
                 <span className="module-action-link">Open Analytics &rarr;</span>
-              </div>
+              </TiltCard>
             </section>
           </>
         )}
