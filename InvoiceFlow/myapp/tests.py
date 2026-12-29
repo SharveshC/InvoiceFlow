@@ -1717,6 +1717,71 @@ class InvoiceAPITests(TestCase):
         self.assertEqual(self.other_invoice.invoice_number, "INV-BETA-001")
         self.assertEqual(self.other_invoice.status, "SENT")
 
+    def _invoice_pdf_pages(self, count, product_name, notes=""):
+        from unittest.mock import patch
+        from reportlab.pdfgen.canvas import Canvas
+
+        self.client.force_login(self.user)
+        invoice = Invoice.objects.create(
+            company=self.company, customer=self.customer, invoice_number="INV-MULTI",
+            issue_date=date.today(), due_date=date.today() + timedelta(days=14),
+            subtotal=1000 * count, total=1000 * count, notes=notes,
+        )
+        self.product1.name = product_name
+        self.product1.save()
+        InvoiceItem.objects.bulk_create([
+            InvoiceItem(
+                invoice=invoice, product=self.product1, quantity=1, unit_price=1000,
+                tax=0, discount=0, line_total=1000,
+            )
+            for _ in range(count)
+        ])
+
+        # Read ReportLab's uncompressed page buffers without a PDF reader dependency.
+        pages = []
+        show_page = Canvas.showPage
+
+        def capture(pdf):
+            pages.append(pdf.getCurrentPageContent())
+            show_page(pdf)
+
+        with patch.object(Canvas, "showPage", capture):
+            response = self.client.get(reverse("api_invoice_pdf", args=[invoice.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        return pages
+
+    def test_invoice_pdf_repeats_headers_and_keeps_payment_details_with_last_item(self):
+        pages = self._invoice_pdf_pages(80, "Consulting")
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(sum(page.count("Consulting") for page in pages), 80)
+        for page in pages:
+            self.assertIn("Consulting", page)
+            self.assertIn("Unit Price", page)
+            self.assertIn("INV-MULTI", page)
+        for label in ("Grand Total:", "Payment Summary", "Balance:"):
+            self.assertEqual(sum(page.count(label) for page in pages), 1)
+            self.assertIn(label, pages[-1])
+        self.assertIn("80000.00", pages[-1])
+
+    def test_invoice_pdf_wraps_an_unbroken_product_code(self):
+        pages = self._invoice_pdf_pages(1, "Z" * 200)
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(pages[0].count("Z"), 200)
+        self.assertNotIn("Z" * 50, pages[0])
+        self.assertIn("Balance:", pages[0])
+
+    def test_invoice_pdf_preserves_long_plain_text_and_notes(self):
+        pages = self._invoice_pdf_pages(
+            1, "Design & layout <sample> for quarterly publications EDITION42",
+            "Please retain this receipt. " * 7 + "REFERENCE88\n" + "More notes\n" * 80 + "END99",
+        )
+        self.assertGreater(len(pages), 1)
+        self.assertIn("sample", pages[0])
+        self.assertIn("EDITION42", pages[0])
+        self.assertIn("REFERENCE88", pages[0])
+        self.assertIn("END99", pages[-1])
+
     def test_pdf_download_routes(self):
         self.client.force_login(self.user)
         today = date.today()
